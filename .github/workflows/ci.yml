@@ -366,23 +366,24 @@ jobs:
           curl -s "https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh" | bash
           mv kustomize /usr/local/bin/
 
-      - name: Validate dev overlay
-        run: kustomize build k8s/overlays/dev
+      - name: Lint manifests for duplicate keys
+        run: |
+          pip install --quiet yamllint==1.37.1
+          yamllint -c k8s/.yamllint.yaml -f github k8s/
 
-      - name: Validate staging overlay
-        run: kustomize build k8s/overlays/staging
-
-      - name: Validate prod overlay
-        run: kustomize build k8s/overlays/prod
-
-      - name: Validate prod-us-east-1 overlay
-        run: kustomize build k8s/overlays/prod-us-east-1
-
-      - name: Validate prod-eu-west-1 overlay
-        run: kustomize build k8s/overlays/prod-eu-west-1
-
-      - name: Validate prod-ap-southeast-1 overlay
-        run: kustomize build k8s/overlays/prod-ap-southeast-1
+      - name: Build every overlay
+        run: |
+          set -uo pipefail
+          status=0
+          for overlay in k8s/overlays/*/; do
+            echo "::group::kustomize build ${overlay}"
+            if ! kustomize build "$overlay" > /dev/null; then
+              echo "::error::kustomize build failed for ${overlay}"
+              status=1
+            fi
+            echo "::endgroup::"
+          done
+          exit "$status"
 
   benchmark:
     name: Performance regression check
