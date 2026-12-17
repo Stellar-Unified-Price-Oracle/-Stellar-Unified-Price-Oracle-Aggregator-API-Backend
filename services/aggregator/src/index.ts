@@ -9,6 +9,7 @@ import { driftDetector } from './price-aggregation/drift-detector';
 import { AggregatedPrice, type NormalizedPrice, type OracleSourceName } from './infrastructure/types';
 import { ContractPublisher } from './contract-publishing/publisher';
 import { historyWriter, type HistoryRoundEntry } from './persistence/history-writer';
+import { ObservationDeduper, recordDuplicateSkip } from './persistence/observation-dedupe';
 import { appendUptimeSnapshot } from './persistence/uptime-history';
 import { FileArchivalService } from './persistence/file-archival';
 import { RegionPriceReplicator } from './replication/region-price-replicator';
@@ -83,19 +84,23 @@ function incAnomaly(asset: string, method: string): void {
   internalCounters.anomalies.set(key, (internalCounters.anomalies.get(key) ?? 0) + 1);
 }
 
-// #889/#890/#893 — last successfully persisted history timestamp per asset, so
-// skipped samples can be reported with the size of the gap they open.
+// #889/#890/#893 — last successfully persisted history timestamp per asset and
+// source, so skipped samples are reported with the size of the gap they open
+// for that source; another source still writing must not mask it.
 const lastPersistedHistoryAt = new Map<string, number>();
+const historySourceKey = (asset: string, source: string) => `${asset}|${source}`;
+// Repeated cached observations are not re-stored on the database path either.
+const dbHistoryDeduper = new ObservationDeduper();
 
 function logHistoryGapRisk(
   price: { asset: string; source: string; timestamp: number },
   reason: 'brownout_shed' | 'db_append_failed' | 'file_append_failed',
   err?: unknown,
 ): void {
-  const lastTs = lastPersistedHistoryAt.get(price.asset);
+  const lastTs = lastPersistedHistoryAt.get(historySourceKey(price.asset, price.source));
   const gapSeconds = lastTs === undefined
     ? null
-    : Math.max(0, Math.floor((price.timestamp - lastTs) / 1000));
+    : Math.max(0, Math.floor(price.timestamp - lastTs));
   logger.warn('[HistoryGap] price_history sample not persisted', {
     asset: price.asset,
     source: price.source,
@@ -223,6 +228,10 @@ async function poll(signal?: AbortSignal): Promise<AggregatedPrice[]> {
       // Issue #741 — history persistence is non-critical; shed under reduced/minimal.
       if (brownoutPolicy.isFeatureEnabled('history_persistence')) {
         if (db && db.isInitialized()) {
+          if (dbHistoryDeduper.isDuplicate(price.asset, price.source, price.observedAt)) {
+            recordDuplicateSkip(price.asset, price.source);
+            continue;
+          }
           try {
             await db.appendHistoricalPrice(
               price.asset,
@@ -231,7 +240,8 @@ async function poll(signal?: AbortSignal): Promise<AggregatedPrice[]> {
               price.source,
               price.timestamp,
             );
-            lastPersistedHistoryAt.set(price.asset, price.timestamp);
+            dbHistoryDeduper.record(price.asset, price.source, price.timestamp);
+            lastPersistedHistoryAt.set(historySourceKey(price.asset, price.source), price.timestamp);
           } catch (err) {
             // #889/#890/#893 — a failed append is a silent history gap in the
             // making; surface it before the scheduled gap detector fires.
@@ -241,6 +251,7 @@ async function poll(signal?: AbortSignal): Promise<AggregatedPrice[]> {
           roundHistory.push({
             asset: price.asset,
             price,
+            observedAt: price.observedAt,
             entry: {
               price: price.price.toString(),
               decimals: price.decimals,
@@ -273,12 +284,13 @@ async function poll(signal?: AbortSignal): Promise<AggregatedPrice[]> {
 
   if (roundHistory.length > 0) {
     const historyResult = await historyWriter.writeRound(roundHistory);
+    const skipped = new Set<HistoryRoundEntry>(historyResult.skipped);
     for (const item of roundHistory) {
       const failure = historyResult.failed.get(item.asset);
       if (failure) {
         logHistoryGapRisk(item.price, 'file_append_failed', failure.error);
-      } else {
-        lastPersistedHistoryAt.set(item.asset, item.price.timestamp);
+      } else if (!skipped.has(item)) {
+        lastPersistedHistoryAt.set(historySourceKey(item.asset, item.price.source), item.price.timestamp);
       }
     }
     for (const [asset, failure] of historyResult.failed) {

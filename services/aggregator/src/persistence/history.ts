@@ -429,16 +429,25 @@ export function appendHistoricalPrice(
   // Surface missed ticks at the source: if the newest pre-existing entry is
   // older than the expected cadence, the gap detector would only notice much
   // later. Log it here so it is visible in aggregator logs immediately.
-  const previous = history.length > 0 ? history[history.length - 1] : undefined;
+  // Measured against the same source's previous entry: another source that
+  // keeps writing must not hide this one going quiet.
+  let previous: HistoricalPriceEntry | undefined;
+  for (let i = history.length - 1; i >= 0; i--) {
+    if (history[i].source === source) {
+      previous = history[i];
+      break;
+    }
+  }
   if (previous && entry.timestamp > previous.timestamp) {
     const elapsedSeconds = entry.timestamp - previous.timestamp;
-    const expectedInterval = config.history.expectedIntervalSeconds;
-    if (expectedInterval > 0 && elapsedSeconds > expectedInterval) {
-      logger.warn('History gap detected while appending price', {
+    const gapAlertSeconds = resolveGapThresholdSeconds();
+    if (elapsedSeconds > gapAlertSeconds) {
+      logger.warn('History gap detected for source while appending price', {
         asset,
+        source,
         lastTimestamp: previous.timestamp,
         elapsedSeconds,
-        expectedIntervalSeconds: expectedInterval,
+        gapAlertSeconds,
         severity: 'warn',
         alert: 'history-gap',
       });
@@ -526,6 +535,8 @@ export interface HistoryGapOptions {
    * pass their own entries so the detector and backfill share one definition.
    */
   entries?: HistoricalPriceEntry[];
+  /** Only consider entries from this source, so one source cannot hide another's gap. */
+  source?: string;
 }
 
 function resolveCadenceSeconds(override?: number): number {
@@ -536,8 +547,9 @@ function resolveCadenceSeconds(override?: number): number {
   return 60;
 }
 
-function resolveGapThresholdSeconds(override?: number): number {
-  const candidate = override ?? (config.history as { gapAlertSeconds?: number }).gapAlertSeconds;
+export function resolveGapThresholdSeconds(override?: number): number {
+  const fromEnv = process.env.HISTORY_GAP_ALERT_SEC ? Number(process.env.HISTORY_GAP_ALERT_SEC) : undefined;
+  const candidate = override ?? (config.history as { gapAlertSeconds?: number }).gapAlertSeconds ?? fromEnv;
   if (typeof candidate === 'number' && Number.isFinite(candidate) && candidate > 0) {
     return Math.floor(candidate);
   }
@@ -578,6 +590,7 @@ export function findHistoryGaps(
   const entries = options.entries ?? getHistoricalPrices(asset, start, end, Number.MAX_SAFE_INTEGER);
   const present = new Set<number>();
   for (const entry of entries) {
+    if (options.source !== undefined && entry.source !== options.source) continue;
     if (entry.timestamp >= start && entry.timestamp <= end) present.add(entry.timestamp);
   }
 
@@ -606,4 +619,24 @@ export function findHistoryGaps(
 
   report.ok = report.largestGapSeconds <= thresholdSeconds;
   return report;
+}
+
+/**
+ * One gap report per source present in the asset's history over [from, to].
+ * A source that stopped writing is reported even while others keep the
+ * asset file growing.
+ */
+export function findHistoryGapsBySource(
+  asset: string,
+  from: number,
+  to: number,
+  options: Omit<HistoryGapOptions, 'source'> = {},
+): Record<string, HistoryGapReport> {
+  const entries = options.entries ?? getHistoricalPrices(asset, Math.floor(from), Math.floor(to), Number.MAX_SAFE_INTEGER);
+  const sources = [...new Set(entries.map((e) => e.source))].sort();
+  const reports: Record<string, HistoryGapReport> = {};
+  for (const source of sources) {
+    reports[source] = findHistoryGaps(asset, from, to, { ...options, entries, source });
+  }
+  return reports;
 }

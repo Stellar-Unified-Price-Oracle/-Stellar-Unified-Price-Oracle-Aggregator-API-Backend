@@ -1,6 +1,9 @@
 import fs from 'fs';
 import path from 'path';
 import { logger } from '../observability/logger';
+import { historySourceGapsDetectedTotal } from '../observability/metrics';
+import { sanitizeAssetLabel, sanitizeSourceLabel } from '../observability/cardinality';
+import { ObservationDeduper, recordDuplicateSkip } from './observation-dedupe';
 import {
   DATA_DIR,
   HISTORY_FILE,
@@ -15,6 +18,7 @@ import {
   parseSnapshotPayload,
   pruneHistory,
   recordIntegrityFailure,
+  resolveGapThresholdSeconds,
   serializeJournalLine,
   serializeSnapshot,
   type HistoricalPriceEntry,
@@ -35,6 +39,17 @@ function compactEveryFromEnv(): number {
 export interface HistoryRoundEntry {
   asset: string;
   entry: HistoricalPriceEntry;
+  /** The provider's own observation time; null/absent disables dedupe. */
+  observedAt?: number | null;
+}
+
+/** A gap between two persisted entries of the same source for one asset. */
+export interface HistorySourceGap {
+  asset: string;
+  source: string;
+  lastTimestamp: number;
+  timestamp: number;
+  elapsedSeconds: number;
 }
 
 export interface HistoryRoundFailure {
@@ -45,11 +60,16 @@ export interface HistoryRoundFailure {
 export interface HistoryRoundResult {
   written: Map<string, HistoricalPriceEntry[]>;
   failed: Map<string, HistoryRoundFailure>;
+  /** Repeats of the last persisted (source, asset, observedAt); not written. */
+  skipped: HistoryRoundEntry[];
+  gaps: HistorySourceGap[];
 }
 
 export interface HistoryBatchWriterOptions {
   /** Journal entries per asset before they are folded into the snapshot. */
   compactEvery?: number;
+  /** Per-source gap that is logged and counted; defaults to the gap detector's threshold. */
+  gapAlertSeconds?: number;
 }
 
 interface AssetState {
@@ -172,11 +192,14 @@ async function quarantine(
  */
 export class HistoryBatchWriter {
   readonly compactEvery: number;
+  readonly gapAlertSeconds: number;
   private readonly locks = new Map<string, Promise<void>>();
   private readonly assets = new Map<string, AssetState>();
+  private readonly deduper = new ObservationDeduper();
 
   constructor(options: HistoryBatchWriterOptions = {}) {
     this.compactEvery = options.compactEvery ?? compactEveryFromEnv();
+    this.gapAlertSeconds = resolveGapThresholdSeconds(options.gapAlertSeconds);
   }
 
   /** Run `fn` with exclusive access to one asset's history files. */
@@ -196,26 +219,33 @@ export class HistoryBatchWriter {
   }
 
   async writeRound(items: HistoryRoundEntry[]): Promise<HistoryRoundResult> {
-    const byAsset = new Map<string, { asset: string; entries: HistoricalPriceEntry[] }>();
-    for (const { asset, entry } of items) {
-      const key = asset.toLowerCase();
-      const group = byAsset.get(key) ?? { asset, entries: [] };
-      group.entries.push(entry);
+    const byAsset = new Map<string, { asset: string; items: HistoryRoundEntry[] }>();
+    for (const item of items) {
+      const key = item.asset.toLowerCase();
+      const group = byAsset.get(key) ?? { asset: item.asset, items: [] };
+      group.items.push(item);
       byAsset.set(key, group);
     }
 
-    const result: HistoryRoundResult = { written: new Map(), failed: new Map() };
+    const result: HistoryRoundResult = { written: new Map(), failed: new Map(), skipped: [], gaps: [] };
     await Promise.all(
-      [...byAsset.values()].map(async ({ asset, entries }) => {
+      [...byAsset.values()].map(async ({ asset, items: assetItems }) => {
         try {
-          await this.withAssetLock(asset, () => this.appendLocked(asset, entries));
-          result.written.set(asset, entries);
+          const outcome = await this.withAssetLock(asset, () => this.appendLocked(asset, assetItems));
+          if (outcome.written.length > 0) result.written.set(asset, outcome.written);
+          result.skipped.push(...outcome.skipped);
+          result.gaps.push(...outcome.gaps);
         } catch (error) {
-          result.failed.set(asset, { entries, error });
+          result.failed.set(asset, { entries: assetItems.map((i) => i.entry), error });
         }
       }),
     );
     return result;
+  }
+
+  /** Last persisted timestamp for one source of one asset, if known. */
+  lastPersistedAt(asset: string, source: string): number | undefined {
+    return this.deduper.lastTimestamp(asset, source);
   }
 
   compact(asset: string): Promise<void> {
@@ -255,9 +285,33 @@ export class HistoryBatchWriter {
     return this.assets.get(asset.toLowerCase())?.journalEntries ?? 0;
   }
 
-  private async appendLocked(asset: string, entries: HistoricalPriceEntry[]): Promise<void> {
+  private async appendLocked(
+    asset: string,
+    items: HistoryRoundEntry[],
+  ): Promise<{ written: HistoricalPriceEntry[]; skipped: HistoryRoundEntry[]; gaps: HistorySourceGap[] }> {
     const state = await this.open(asset);
     const journalPath = HISTORY_JOURNAL_FILE(asset);
+
+    const entries: HistoricalPriceEntry[] = [];
+    const skipped: HistoryRoundEntry[] = [];
+    const gaps: HistorySourceGap[] = [];
+    const pending = new ObservationDeduper();
+    for (const item of items) {
+      const { source, timestamp } = item.entry;
+      if (this.deduper.isDuplicate(asset, source, item.observedAt) || pending.isDuplicate(asset, source, item.observedAt)) {
+        skipped.push(item);
+        recordDuplicateSkip(asset, source);
+        continue;
+      }
+      const last = pending.lastTimestamp(asset, source) ?? this.deduper.lastTimestamp(asset, source);
+      if (last !== undefined && timestamp - last > this.gapAlertSeconds) {
+        gaps.push({ asset, source, lastTimestamp: last, timestamp, elapsedSeconds: timestamp - last });
+      }
+      pending.record(asset, source, timestamp);
+      entries.push(item.entry);
+    }
+    if (entries.length === 0) return { written: [], skipped, gaps };
+
     try {
       await appendDurably(journalPath, entries.map(serializeJournalLine).join(''));
     } catch (err) {
@@ -267,6 +321,16 @@ export class HistoryBatchWriter {
         : new HistoryWriteError(`Failed to append to history journal ${journalPath}: ${describeCause(err)}`, journalPath, err);
     }
     state.journalEntries += entries.length;
+    for (const entry of entries) this.deduper.record(asset, entry.source, entry.timestamp);
+    for (const gap of gaps) {
+      historySourceGapsDetectedTotal.inc({ asset: sanitizeAssetLabel(asset), source: sanitizeSourceLabel(gap.source) });
+      logger.warn('History gap detected for source while appending price', {
+        ...gap,
+        gapAlertSeconds: this.gapAlertSeconds,
+        severity: 'warn',
+        alert: 'history-gap',
+      });
+    }
 
     if (state.journalEntries >= this.compactEvery) {
       try {
@@ -281,6 +345,7 @@ export class HistoryBatchWriter {
         });
       }
     }
+    return { written: entries, skipped, gaps };
   }
 
   /**
@@ -294,11 +359,13 @@ export class HistoryBatchWriter {
     if (known) return known;
 
     await fsp.mkdir(DATA_DIR, { recursive: true });
-    await this.loadSnapshot(asset);
+    const snapshot = await this.loadSnapshot(asset);
     if (!(await exists(HISTORY_FILE(asset)))) {
       await writeAtomicAsync(HISTORY_FILE(asset), serializeSnapshot([]));
     }
     const journal = await this.loadJournal(asset, { repairTornTail: true });
+    this.deduper.seed(asset, snapshot);
+    this.deduper.seed(asset, journal);
     const state: AssetState = { journalEntries: journal.length };
     this.assets.set(key, state);
     return state;
