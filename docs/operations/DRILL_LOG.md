@@ -20,6 +20,7 @@ matter to recovery objectives.
 | 2026-11-01 | Chaos engineering (`chaos-engineering.yml`) | failure | not measured | n/a | [run 41300387625](https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/actions/runs/41300387625) / #898, remediated by #862 |
 | 2026-11-15 | Chaos engineering (`chaos-engineering.yml`) | failure | not measured | n/a | [run 43710704270](https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/actions/runs/43710704270) / #957, same root cause as #862, fixed by #983 |
 | 2026-11-16 | Load tests (`load-tests.yml`) | failure | not measured | n/a | [run 43833447136](https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/actions/runs/43833447136) / #961, same root cause as #861, fixed by #983 |
+| 2026-11-29 | Chaos engineering (`chaos-engineering.yml`) | success (validation only) | not measured, no cluster | n/a | [run 46265382188](https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/actions/runs/46265382188) / #1011 |
 
 ### 2026-10-25 backup/restore failure (#861)
 
@@ -120,6 +121,24 @@ matter to recovery objectives.
   runs now stop at `Build API` instead (see #1013).
 - **Load-test outcome:** not measured. There is no p95/p99 latency, error rate
   or throughput for this run. RTO/RPO do not apply to the load-test drill.
+
+### 2026-11-29 chaos engineering run (#1011)
+
+- **Result:** all three jobs passed on commit `3ef190e`. Manifest validation and
+  the weekly-schedule check passed, and `generate-report` wrote the report.
+- **RTO/RPO: not measured.** The `chaos-report` artifact states
+  `Cluster reachable: false`, all four Chaos Mesh kinds report 0 resources, and
+  every dependency-exercise table (database, cache, provider, network) is
+  empty. No fault was injected, so there is no RTO to record. RPO is n/a for
+  this drill.
+- **Why:** `chaos-engineering.yml` never configures cluster credentials, so a
+  scheduled run can only validate manifests. A green run is not evidence that
+  the SLOs (RTO <= 120 s, recovery <= 180 s) are met. The 2026-11-22, 12-06 and
+  12-13 runs are green for the same reason.
+- **Follow-up:** to measure RTO, install Chaos Mesh on staging
+  (`scripts/chaos/install-chaos-mesh.sh`), apply the experiments in
+  `k8s/chaos/`, then run `scripts/chaos/generate-report.sh` with a staging
+  `KUBECONFIG` and record the dependency-exercise figures here.
 
 ## Rules
 
