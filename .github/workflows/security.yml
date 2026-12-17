@@ -157,6 +157,9 @@ jobs:
       - name: Install cargo-audit
         run: cargo install cargo-audit --locked
 
+      - name: Every ignored advisory has a reason and a current review date
+        run: node scripts/check-cargo-audit-ignores.mjs
+
       - name: Run cargo audit
         working-directory: contracts/price-oracle
         run: cargo audit
