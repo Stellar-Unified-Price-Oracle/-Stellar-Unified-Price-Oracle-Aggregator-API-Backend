@@ -27,7 +27,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+          cache-dependency-path: package-lock.json
 
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      # Runs on every PR, so any PR touching the report's inputs
+      # (config/cost-model.json, the HPA manifests under k8s/base, the
+      # generator) fails here with a diff if docs/COST_OPTIMIZATION.md
+      # was not regenerated with `npm run cost:analyze`.
       - name: Verify cost analysis report
         run: npm run cost:check
 
