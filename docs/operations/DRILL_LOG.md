@@ -20,6 +20,7 @@ matter to recovery objectives.
 | _add on each drill_ | Chaos engineering (`chaos-engineering.yml`) | | | n/a | |
 | 2026-10-25 | Chaos engineering (`chaos-engineering.yml`) | failure | not measured | n/a | [run 40178881197](https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/actions/runs/40178881197) / #862 |
 | 2026-11-01 | Chaos engineering (`chaos-engineering.yml`) | failure | not measured | n/a | [run 41300387625](https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/actions/runs/41300387625) / #898, remediated by #862 |
+| 2026-11-22 | Chaos engineering (`chaos-engineering.yml`) | no evidence (workflow green) | not measured | n/a | [run 45021803612](https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/actions/runs/45021803612), cluster unreachable, 0 experiments |
 
 ### 2026-10-25 backup/restore failure (#861)
 
@@ -137,6 +138,30 @@ matter to recovery objectives.
   commit `7771173`, before the `volumeMounts` were restored. The PR closing
   #862 is the remediation, and chaos runs on `main` after it have passed
   manifest validation. Record the next scheduled run here.
+
+### 2026-11-22 chaos engineering run (run 45021803612)
+
+- **Result:** all three jobs passed, and the outcome issue said `success`. This
+  is the first scheduled run since #862 to pass manifest validation, so that
+  remediation holds. The 2026-11-29, 2026-12-06 and 2026-12-13 scheduled runs
+  were also green, with the same caveat below.
+- **What did not happen:** the `chaos-report` artifact says
+  `Cluster reachable: false`. Every Chaos Mesh section is empty and there are
+  no database, cache, provider or network exercise records. No experiment ran,
+  so there is no RTO to record. This run does not show that recovery works.
+- **Why the issue said success:** `record-outcome` derived its status only from
+  job results. `generate-report.sh` exits 0 without a cluster by design (see
+  #862), so an empty report was filed as a successful drill.
+- **Remediation:** `generate-report` now reads `ci-report.json` and passes
+  `cluster_reachable`, the number of experiments with evidence, the worst RTO
+  and the SLO-failure count to `record-outcome`. The issue is now titled
+  `no-evidence` when the cluster is unreachable or no experiment reported. It
+  is titled `failure` when any exercise missed its SLO, and it reports the worst
+  RTO when there is evidence. The JSON evidence is now uploaded with the
+  Markdown report. `scripts/tests/chaos-outcome-workflow.test.mjs` guards this.
+- **Still open:** the scheduled job has no kubeconfig, so it will keep
+  reporting `no-evidence` until it is given staging cluster access. Record an
+  RTO here only from a run whose outcome is `success`.
 
 ## Rules
 
