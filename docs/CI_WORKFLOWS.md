@@ -29,7 +29,7 @@ workflow file is not listed here, is listed twice, or is missing
 | `backup-restore-test.yml` | Scheduled drill | Data platform | Backup and restore rehearsal; records outcome issue + artifact | weekly, manual |
 | `blue-green-deploy.yml` | Post-merge verification | Release engineering | Blue/green deployment path after merge or manual dispatch | push `main`, manual |
 | `chaos-engineering.yml` | Scheduled drill | Reliability | Chaos hypotheses against staging; report artifact | path-filtered PR/push, schedule, manual |
-| `ci.yml` | Blocking gate | CI maintainers | The authoritative PR gate: cost, price correctness, config contracts, aggregator, API, contract verification, fuzz, kustomize, benchmark | PR, push, nightly |
+| `ci.yml` | Blocking gate | CI maintainers | The authoritative PR gate: cost, price correctness, config contracts, aggregator, API, contract verification, fuzz, Prometheus rule tests, kustomize, benchmark | PR, push, nightly |
 | `create-actions-from-postmortem.yml` | Reporting | Incident commander | Turns a postmortem checklist into tracked action issues | issue comment |
 | `dependabot-auto-merge.yml` | Reporting | Repo maintainers | Enables auto-merge for eligible dependency PRs; does not replace `ci.yml` | PR events |
 | `deploy.yml` | Post-merge verification | Release engineering | Builds/signs images and deploys staging; production is manual dispatch | push `main`/`develop`, manual |

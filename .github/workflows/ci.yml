@@ -301,6 +301,27 @@ jobs:
             contracts/price-oracle/fuzz/corpus/**
           retention-days: 30
 
+  prometheus-rules:
+    name: Prometheus alert rule tests
+    runs-on: ubuntu-latest
+    env:
+      PROMETHEUS_VERSION: '3.5.0'
+      PROMETHEUS_SHA256: e811827af26d822afb09a4f28314f61b618b12cff5369835a67f674d8b46f39a
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install promtool
+        run: |
+          set -euo pipefail
+          tarball="prometheus-${PROMETHEUS_VERSION}.linux-amd64.tar.gz"
+          curl -sSfLo "$tarball" "https://github.com/prometheus/prometheus/releases/download/v${PROMETHEUS_VERSION}/${tarball}"
+          echo "${PROMETHEUS_SHA256}  ${tarball}" | sha256sum -c -
+          tar -xzf "$tarball"
+          sudo install "prometheus-${PROMETHEUS_VERSION}.linux-amd64/promtool" /usr/local/bin/promtool
+
+      - name: promtool check + test rules
+        run: scripts/test-prometheus-rules.sh
+
   kustomize-validate:
     name: Kustomize overlay validation
     runs-on: ubuntu-latest
