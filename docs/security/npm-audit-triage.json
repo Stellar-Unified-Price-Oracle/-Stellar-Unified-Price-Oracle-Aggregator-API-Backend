@@ -1,0 +1,76 @@
+{
+  "$comment": "Triage decision for every npm audit finding that remains after remediation. Checked by scripts/check-npm-audit-triage.mjs in security.yml: an advisory with no entry, or an entry past reviewBy, fails CI. High/critical findings are never accepted here. Narrative: docs/security/npm-audit-triage.md.",
+  "triagedOn": "2026-12-17",
+  "advisories": [
+    {
+      "id": "GHSA-3v2p-hm54-8qcq",
+      "package": "@opentelemetry/instrumentation-http",
+      "severity": "moderate",
+      "scope": "runtime",
+      "reachable": "only when TRACING_ENABLED=true (k8s base configmap sets false)",
+      "decision": "accept-until-review",
+      "reason": "Fixed only in auto-instrumentations-node 0.85, which moves the whole OTel stack to @opentelemetry/core 3 / sdk-node 0.303. That is a tracing SDK migration, not a dependency bump; tracked as its own change. Tracing is off in every k8s overlay.",
+      "reviewBy": "2027-03-17"
+    },
+    {
+      "id": "GHSA-qqmp-wf37-98f9",
+      "package": "@opentelemetry/instrumentation-{cassandra-driver,knex,mongoose,mysql,mysql2,oracledb,pg,tedious}",
+      "severity": "moderate",
+      "scope": "runtime",
+      "reachable": "only when TRACING_ENABLED=true; exposes the DB username (not password) as a span attribute",
+      "decision": "accept-until-review",
+      "reason": "Same OTel 0.85 migration as GHSA-3v2p-hm54-8qcq. Of these drivers only pg is used, and the db user is the non-secret role name already present in DATABASE_URL config.",
+      "reviewBy": "2027-03-17"
+    },
+    {
+      "id": "GHSA-3g3m-2fjr-6pw4",
+      "package": "glob (via swagger-jsdoc)",
+      "severity": "moderate",
+      "scope": "runtime",
+      "reachable": "no: api/src/infrastructure/openapi.ts passes apis: [], so swagger-jsdoc never globs",
+      "decision": "accept-until-review",
+      "reason": "Every swagger-jsdoc release is flagged; npm's suggested fix is a downgrade to 6.2.8, which only swaps in older glob/inflight. Patterns are static and empty.",
+      "reviewBy": "2027-03-17"
+    },
+    {
+      "id": "GHSA-qxr8-q827-836c",
+      "package": "glob (via swagger-jsdoc)",
+      "severity": "moderate",
+      "scope": "runtime",
+      "reachable": "no: swagger-jsdoc runs with apis: []",
+      "decision": "accept-until-review",
+      "reason": "See GHSA-3g3m-2fjr-6pw4.",
+      "reviewBy": "2027-03-17"
+    },
+    {
+      "id": "GHSA-c6wh-w8c3-cv3g",
+      "package": "glob (via swagger-jsdoc)",
+      "severity": "moderate",
+      "scope": "runtime",
+      "reachable": "no: swagger-jsdoc runs with apis: []",
+      "decision": "accept-until-review",
+      "reason": "See GHSA-3g3m-2fjr-6pw4.",
+      "reviewBy": "2027-03-17"
+    },
+    {
+      "id": "GHSA-g3hv-75wg-m249",
+      "package": "minimatch (via glob/swagger-jsdoc, typedoc)",
+      "severity": "moderate",
+      "scope": "runtime+dev",
+      "reachable": "no: swagger-jsdoc globs nothing; typedoc is a docs-generation dev tool run on repo-controlled config",
+      "decision": "accept-until-review",
+      "reason": "npm's only offered fix for typedoc is a downgrade to 0.23.25 (pre-TS5 support). Inputs are developer-controlled.",
+      "reviewBy": "2027-03-17"
+    },
+    {
+      "id": "GHSA-c859-jr93-m5j4",
+      "package": "minimatch (via glob/swagger-jsdoc, typedoc)",
+      "severity": "moderate",
+      "scope": "runtime+dev",
+      "reachable": "no: see GHSA-g3hv-75wg-m249",
+      "decision": "accept-until-review",
+      "reason": "See GHSA-g3hv-75wg-m249.",
+      "reviewBy": "2027-03-17"
+    }
+  ]
+}

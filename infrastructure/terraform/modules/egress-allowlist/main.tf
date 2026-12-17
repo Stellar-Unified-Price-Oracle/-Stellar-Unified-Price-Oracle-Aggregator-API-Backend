@@ -1,8 +1,9 @@
 # infrastructure/terraform/modules/egress-allowlist/main.tf
 #
-# AWS Security Group that allows outbound HTTPS only to the oracle source
-# IP blocks.  Attach this SG to the aggregator ECS task / EKS node group
-# in the mainnet environment.
+# Egress allowlist for the aggregator and API. Security groups cannot match
+# hostnames, so third-party endpoints are allowed by name in an AWS Network
+# Firewall stateful rule group (attach it to the VPC's firewall policy);
+# security groups carry only fixed CIDR ranges and internal services.
 #
 # The "deny-all-other-egress" rule is enforced by the absence of a catch-all
 # 0.0.0.0/0 outbound rule.  AWS SGs are default-deny for egress when you
@@ -41,23 +42,48 @@ variable "tags" {
 }
 
 # ---------------------------------------------------------------------------
-# Oracle source FQDN → IP block mapping (refreshed 2026-09-03).
-# Re-run scripts/resolve-oracle-ips.sh and update before each mainnet deploy.
+# Allowed endpoints come from config/egress-allowlist.json, the single source
+# shared with the k8s policies (scripts/generate-egress-allowlist.mjs).
+# Third-party hosts rotate IPs, so they are allowed by name through the
+# Network Firewall domain list below; security groups only carry fixedCidrs.
 # ---------------------------------------------------------------------------
 locals {
-  oracle_egress_cidrs = {
-    "chainlink-cryptocompare" = "185.199.108.0/22"
-    "redstone-vercel"         = "76.76.21.0/24"
-    "band-gcp"                = "34.87.0.0/16"
-    "reflector-cloudflare"    = "104.21.0.0/16"
-    "stellar-aws"             = "54.80.0.0/16"
+  egress_allowlist = jsondecode(file("${path.module}/../../../../config/egress-allowlist.json"))
+
+  fixed_cidr_rules = {
+    for w in ["aggregator", "api"] : w => {
+      for c in local.egress_allowlist.fixedCidrs : "${c.cidr}:${c.port}" => c
+      if contains(c.workloads, w)
+    }
   }
 
-  # SDF uses multiple AWS ranges; add a secondary block for resilience.
-  stellar_secondary_cidrs = [
-    "52.0.0.0/11",   # AWS us-east-1 broader range
-    "34.192.0.0/12", # AWS us-east-1 broader range
-  ]
+  egress_fqdns = {
+    for w in ["aggregator", "api"] : w => sort([
+      for e in local.egress_allowlist.endpoints : e.host if contains(e.workloads, w)
+    ])
+  }
+}
+
+resource "aws_networkfirewall_rule_group" "egress_fqdn_allowlist" {
+  name     = "${var.project_name}-${var.environment}-egress-fqdn"
+  type     = "STATEFUL"
+  capacity = 100
+
+  rule_group {
+    rules_source {
+      rules_source_list {
+        generated_rules_type = "ALLOWLIST"
+        target_types         = ["TLS_SNI", "HTTP_HOST"]
+        targets              = sort(distinct([for e in local.egress_allowlist.endpoints : e.host]))
+      }
+    }
+  }
+
+  tags = merge(var.tags, {
+    Name        = "${var.project_name}-${var.environment}-egress-fqdn"
+    Environment = var.environment
+    Purpose     = "oracle-egress-allowlist"
+  })
 }
 
 # ---------------------------------------------------------------------------
@@ -65,7 +91,7 @@ locals {
 # ---------------------------------------------------------------------------
 resource "aws_security_group" "aggregator_egress" {
   name        = "${var.project_name}-${var.environment}-aggregator-egress"
-  description = "Aggregator outbound HTTPS restricted to oracle source allowlist"
+  description = "Aggregator outbound restricted to fixed CIDRs and internal services"
   vpc_id      = var.vpc_id
 
   tags = merge(var.tags, {
@@ -75,36 +101,18 @@ resource "aws_security_group" "aggregator_egress" {
   })
 }
 
-# Oracle source egress rules — one per FQDN block
-resource "aws_vpc_security_group_egress_rule" "oracle_https" {
-  for_each = local.oracle_egress_cidrs
+resource "aws_vpc_security_group_egress_rule" "aggregator_fixed_cidr" {
+  for_each = local.fixed_cidr_rules["aggregator"]
 
   security_group_id = aws_security_group.aggregator_egress.id
-  description       = "HTTPS egress to oracle source: ${each.key}"
+  description       = each.value.reason
   ip_protocol       = "tcp"
-  from_port         = 443
-  to_port           = 443
-  cidr_ipv4         = each.value
+  from_port         = each.value.port
+  to_port           = each.value.port
+  cidr_ipv4         = each.value.cidr
 
   tags = {
-    Name    = "${var.project_name}-egress-${each.key}"
-    Purpose = "oracle-egress"
-  }
-}
-
-# Additional Stellar AWS ranges (Soroban RPC secondary IPs)
-resource "aws_vpc_security_group_egress_rule" "stellar_secondary" {
-  count = length(local.stellar_secondary_cidrs)
-
-  security_group_id = aws_security_group.aggregator_egress.id
-  description       = "HTTPS egress to Stellar/SDF secondary AWS range ${count.index + 1}"
-  ip_protocol       = "tcp"
-  from_port         = 443
-  to_port           = 443
-  cidr_ipv4         = local.stellar_secondary_cidrs[count.index]
-
-  tags = {
-    Name    = "${var.project_name}-egress-stellar-secondary-${count.index + 1}"
+    Name    = "${var.project_name}-egress-${replace(each.key, "/[/:.]/", "-")}"
     Purpose = "oracle-egress"
   }
 }
@@ -160,7 +168,7 @@ resource "aws_vpc_security_group_egress_rule" "dns_tcp" {
 # ---------------------------------------------------------------------------
 resource "aws_security_group" "api_egress" {
   name        = "${var.project_name}-${var.environment}-api-egress"
-  description = "API outbound HTTPS restricted to Stellar RPC and internal services"
+  description = "API outbound restricted to fixed CIDRs and internal services"
   vpc_id      = var.vpc_id
 
   tags = merge(var.tags, {
@@ -170,15 +178,17 @@ resource "aws_security_group" "api_egress" {
   })
 }
 
-resource "aws_vpc_security_group_egress_rule" "api_stellar_https" {
-  security_group_id = aws_security_group.api_egress.id
-  description       = "HTTPS egress to Stellar SDF (Soroban RPC + Horizon)"
-  ip_protocol       = "tcp"
-  from_port         = 443
-  to_port           = 443
-  cidr_ipv4         = local.oracle_egress_cidrs["stellar-aws"]
+resource "aws_vpc_security_group_egress_rule" "api_fixed_cidr" {
+  for_each = local.fixed_cidr_rules["api"]
 
-  tags = { Name = "${var.project_name}-api-egress-stellar" }
+  security_group_id = aws_security_group.api_egress.id
+  description       = each.value.reason
+  ip_protocol       = "tcp"
+  from_port         = each.value.port
+  to_port           = each.value.port
+  cidr_ipv4         = each.value.cidr
+
+  tags = { Name = "${var.project_name}-api-egress-${replace(each.key, "/[/:.]/", "-")}" }
 }
 
 resource "aws_vpc_security_group_egress_rule" "api_internal_postgres" {
@@ -240,4 +250,14 @@ output "aggregator_egress_sg_id" {
 output "api_egress_sg_id" {
   description = "Security group ID for the API egress allowlist"
   value       = aws_security_group.api_egress.id
+}
+
+output "egress_fqdn_rule_group_arn" {
+  description = "Network Firewall rule group allowing the third-party egress FQDNs"
+  value       = aws_networkfirewall_rule_group.egress_fqdn_allowlist.arn
+}
+
+output "egress_fqdns" {
+  description = "Allowed third-party egress hostnames per workload"
+  value       = local.egress_fqdns
 }

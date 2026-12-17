@@ -34,7 +34,7 @@ workflow file is not listed here, is listed twice, or is missing
 | `dependabot-auto-merge.yml` | Reporting | Repo maintainers | Enables auto-merge for eligible dependency PRs; does not replace `ci.yml` | PR events |
 | `deploy.yml` | Post-merge verification | Release engineering | Builds/signs images and deploys staging; production is manual dispatch | push `main`/`develop`, manual |
 | `disaster-recovery-drill.yml` | Scheduled drill | SRE / DR owner | The single DR pipeline: script validation, recovery tiers, and the regional failover scenario (consolidated from `dr-drill.yml`) | path-filtered PR/push, quarterly, manual |
-| `egress-allowlist.yml` | Blocking gate | Security / platform | Fails PRs that add unapproved egress destinations; nightly drift check | path-filtered PR/push, nightly |
+| `egress-allowlist.yml` | Blocking gate | Security / platform | Generated egress policies must match `config/egress-allowlist.json` and the configured endpoints; nightly check that every allowlisted FQDN resolves | path-filtered PR/push, nightly |
 | `history-gap-detection.yml` | Reporting | Data platform | Detects and reports missing history windows | hourly, manual |
 | `incident-to-postmortem.yml` | Reporting | Incident commander | Opens a postmortem from a labelled incident | issue labelled |
 | `k8s-validation.yml` | Blocking gate | Platform | Validates Kubernetes manifests and chaos manifests on path-filtered PRs | path-filtered PR/push |
