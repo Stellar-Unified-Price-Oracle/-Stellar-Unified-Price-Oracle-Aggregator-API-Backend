@@ -18,6 +18,7 @@ matter to recovery objectives.
 | _add on each drill_ | Chaos engineering (`chaos-engineering.yml`) | | | n/a | |
 | 2026-10-25 | Chaos engineering (`chaos-engineering.yml`) | failure | not measured | n/a | [run 40178881197](https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/actions/runs/40178881197) / #862 |
 | 2026-11-01 | Chaos engineering (`chaos-engineering.yml`) | failure | not measured | n/a | [run 41300387625](https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/actions/runs/41300387625) / #898, remediated by #862 |
+| 2026-11-15 | Chaos engineering (`chaos-engineering.yml`) | failure | not measured | n/a | [run 43710704270](https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/actions/runs/43710704270) / #957, same root cause as #862, fixed by #983 |
 
 ### 2026-10-25 backup/restore failure (#861)
 
@@ -92,6 +93,19 @@ matter to recovery objectives.
   commit `7771173`, before the `volumeMounts` were restored. The PR closing
   #862 is the remediation, and chaos runs on `main` after it have passed
   manifest validation. Record the next scheduled run here.
+
+### 2026-11-15 chaos engineering failure (#957)
+
+- **What failed:** `Validate manifests` stopped the run. `scripts/validate-k8s.sh`
+  rejected `api-stable` and `aggregator` in staging, prod-us-east-1 and
+  prod-eu-west-1 with "writable mounts missing /tmp, /app/data, /app/logs".
+  `generate-report` was skipped, so no experiment ran and no RTO was measured.
+- **Root cause:** identical to #862 and #898 (rule 3). The run checked out
+  commit `7771173`, before the base Deployments' `volumeMounts` were restored.
+- **Remediation:** the PR closing #862 (merged as #983 on 2026-11-19). Every
+  scheduled run on `main` since then (2026-11-22, 11-29, 12-06, 12-13) has
+  passed manifest validation.
+- **RTO/RPO:** not measured; RPO is n/a for this drill.
 
 ## Rules
 
