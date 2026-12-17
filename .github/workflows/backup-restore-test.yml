@@ -92,6 +92,7 @@ jobs:
 
       - name: Run restore tester
         id: restore_test
+        working-directory: api
         run: |
           node -e "
           const path = require('path');

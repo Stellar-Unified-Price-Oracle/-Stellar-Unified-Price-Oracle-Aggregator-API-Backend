@@ -15,6 +15,7 @@ matter to recovery objectives.
 | 2026-11-01 | Backup/restore (`backup-restore-test.yml`) | failure | not measured | not measured | [run 41282975752](https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/actions/runs/41282975752) / #896, same root cause as #861, fixed by #983 |
 | 2026-11-15 | Backup/restore (`backup-restore-test.yml`) | failure | not measured | not measured | [run 42410884912](https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/actions/runs/42410884912) / #955, remediated in PR closing #955 |
 | 2026-11-19 | Backup/restore, remediation re-run (local, not scheduled) | pass | 0.9 s | 0 rows lost | PR closing #861 |
+| 2026-11-22 | Backup/restore (`backup-restore-test.yml`) | failure | not measured | not measured | [run 44999135600](https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/actions/runs/44999135600), `Run restore tester` started in the wrong working directory |
 | _add on each drill_ | Chaos engineering (`chaos-engineering.yml`) | | | n/a | |
 | 2026-10-25 | Chaos engineering (`chaos-engineering.yml`) | failure | not measured | n/a | [run 40178881197](https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/actions/runs/40178881197) / #862 |
 | 2026-11-01 | Chaos engineering (`chaos-engineering.yml`) | failure | not measured | n/a | [run 41300387625](https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/actions/runs/41300387625) / #898, remediated by #862 |
@@ -45,6 +46,32 @@ matter to recovery objectives.
   889 ms and recovered 5 of 5 rows (5 of 5 assets). These figures come from the
   CI fixture, not production-sized data, and only confirm the drill works end
   to end. Record the next scheduled run here.
+
+### 2026-11-22 backup/restore failure (run 44999135600)
+
+- **What failed:** install, build, seed and `pg_dump` all passed. `Run restore
+  tester` then crashed on its first line with
+  `Error: Cannot find module './dist/infrastructure/restore-tester'`. No restore
+  ran, so RTO and RPO were not measured.
+- **Root cause:** `Build restore tester` runs `cd api` and compiles into
+  `api/dist`, but a `cd` lasts only for its own step. `Run restore tester` ran
+  from the repository root, where `./dist` does not exist. The same script's
+  `../data`, `../.env.example` and `../config/cost-model.json` paths also
+  assume `api/` as the working directory, so this was a broken step and not a
+  bad path in one place.
+- **Why #983 did not catch it:** the remediation re-run on 2026-11-19 ran the
+  drill commands by hand from `api/`, so the working-directory mismatch in the
+  workflow never surfaced.
+- **Remediation:** `backup-restore-test.yml` now sets
+  `working-directory: api` on `Run restore tester`.
+- **Remediation re-run (2026-12-17, local, not scheduled):** each `run:` step
+  was taken from the workflow file and run against `postgres:16`, with each
+  step's own working directory. All three restore tests passed. The TimescaleDB
+  restore of the 5-row CI fixture into the temporary database recovered 5 of 5
+  rows (5 of 5 assets). The restore itself took 57 ms, and the full assertion,
+  including temp-DB setup, took 527 ms. These figures come from the fixture,
+  not from production-sized data. The history-files check verified 0 files
+  because `data/` is gitignored and absent on the runner.
 
 ### 2026-11-25 load tests failure (run 42588451219)
 
