@@ -21,6 +21,7 @@ matter to recovery objectives.
 | 2026-10-25 | Chaos engineering (`chaos-engineering.yml`) | failure | not measured | n/a | [run 40178881197](https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/actions/runs/40178881197) / #862 |
 | 2026-11-01 | Chaos engineering (`chaos-engineering.yml`) | failure | not measured | n/a | [run 41300387625](https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/actions/runs/41300387625) / #898, remediated by #862 |
 | 2026-11-22 | Chaos engineering (`chaos-engineering.yml`) | no evidence (workflow green) | not measured | n/a | [run 45021803612](https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/actions/runs/45021803612), cluster unreachable, 0 experiments |
+| 2026-11-23 | Load tests (`load-tests.yml`) | failure | not measured (k6 never ran) | n/a | [run 45151435600](https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/actions/runs/45151435600) / #1006, `Build API`: `api/` does not compile on `main` |
 
 ### 2026-10-25 backup/restore failure (#861)
 
@@ -107,6 +108,40 @@ matter to recovery objectives.
   setup. Record figures from the next successful scheduled run.
 - **Remediation:** `load-tests.yml` updated — `record-outcome` now needs only
   `load-test-full`.
+
+### 2026-11-23 load tests failure (run 45151435600, #1006)
+
+- **What failed:** `load-test-full` passed `npm ci` and `npm run build:packages`,
+  then `npm run build --workspace=api` stopped with 208 `tsc` errors in 31
+  files under `api/src`. The API never started and k6 never ran, so there are
+  no latency, error-rate or throughput figures for this run.
+- **Why it surfaced now:** the 2026-10-26 to 2026-11-16 scheduled runs all
+  stopped earlier, at `Install dependencies` (the lockfile failure fixed by
+  #983). The run on `0a71e95` was the first to reach `Build API`, which exposed
+  a type-check failure that `ci.yml` has reported on every `main` run since.
+  The 2026-11-30, 2026-12-07 and 2026-12-14 runs (`3ef190e`) failed at the same
+  step with the same 208 errors.
+- **Root cause:** merged PRs left `api/src` referring to code that is not on
+  `main`. Examples: merge `a40c562` (#804) dropped the contract-event decoder
+  exports from `packages/types/src/index.ts` while keeping their consumer in
+  `api/src/domain-events/index.ts`. Merge `c2fef2c` (#651) dropped the
+  `ApiKeyManager` key-store fields, and merge `134c01a` (#833) dropped the
+  catalog-snapshot types `feed-service.ts` uses. Other imports
+  (`credential-policy`, `key-inventory`, `consistency-objectives`,
+  `sorobanEventDecoder`, `@stellar-oracle/egress-policy`) name modules that are
+  absent from the tree, and several metrics are imported but never registered.
+- **Reproduction:** on `3ef190e`,
+  `npm ci && npm run build:packages && npm run build --workspace=api` exits 2
+  with 208 errors.
+- **Repeated root cause (rule 3):** four consecutive scheduled runs failed on
+  this step. The tracked action is to restore the API build in its own PR,
+  then make the `ci.yml` `api` job a required status check on `main` so a
+  non-compiling merge is blocked. A `postmortem-action` issue still needs to
+  be opened so that `weekly-review-actions.yml` picks it up. This entry does
+  not change the workflow: the job correctly needs the full API to serve k6
+  traffic, so skipping the type check would hide the failure without fixing it.
+- **Load-test figures:** not measured. Record them from the first scheduled
+  run after the API builds.
 
 ### 2026-10-25 chaos engineering failure (#862)
 
