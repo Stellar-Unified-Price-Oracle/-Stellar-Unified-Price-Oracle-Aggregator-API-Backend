@@ -21,6 +21,7 @@ matter to recovery objectives.
 | 2026-11-15 | Chaos engineering (`chaos-engineering.yml`) | failure | not measured | n/a | [run 43710704270](https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/actions/runs/43710704270) / #957, same root cause as #862, fixed by #983 |
 | 2026-11-16 | Load tests (`load-tests.yml`) | failure | not measured | n/a | [run 43833447136](https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/actions/runs/43833447136) / #961, same root cause as #861, fixed by #983 |
 | 2026-11-29 | Chaos engineering (`chaos-engineering.yml`) | success (validation only) | not measured, no cluster | n/a | [run 46265382188](https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/actions/runs/46265382188) / #1011 |
+| 2026-11-30 | Load tests (`load-tests.yml`) | failure | not measured | n/a | [run 46402682154](https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/actions/runs/46402682154) / #1013, API does not compile on `main`, reliability action required (rule 3) |
 
 ### 2026-10-25 backup/restore failure (#861)
 
@@ -139,6 +140,38 @@ matter to recovery objectives.
   (`scripts/chaos/install-chaos-mesh.sh`), apply the experiments in
   `k8s/chaos/`, then run `scripts/chaos/generate-report.sh` with a staging
   `KUBECONFIG` and record the dependency-exercise figures here.
+
+### 2026-11-30 load tests failure (#1013)
+
+- **What failed:** `load-test-full → Build API`. `npm ci` and
+  `npm run build:packages` passed; `npm run build --workspace=api` failed with
+  type errors, so the API never started and k6 never ran.
+- **Root cause:** `main` does not compile. At `3ef190e`, `tsc` reports 208
+  errors in 31 files under `api/src`. The workflow is not at fault. `ci.yml`
+  has also failed on every `main` run since its last green run on 2026-09-25
+  (`660341d`), so the errors were merged unnoticed. They come from merged PRs
+  that reference code which never reached `main`:
+  1. **Definitions dropped during merges**: the PR branch had them, the merge
+     commit does not. Examples: `bootstrapApiKeyStore` and the `ApiKeyManager`
+     store fields (#658), `WsGuardCore` (#664), `setDsarStore` (#651) and
+     `createCatalogGovernanceRouter` (#819).
+  2. **Modules that never existed in any commit**: `governance/credential-policy`
+     and `security/credential-scopes` (#801), `governance/key-inventory` and
+     `@stellar-oracle/egress-policy` (#807), `services/sorobanEventDecoder` and
+     the contract-event exports of `@stellar-oracle/types` (#804), and
+     `consistency-objectives` (#801).
+  3. **Metrics that are imported but never registered** in
+     `observability/metrics.ts`: the `ws_client_*` (#650), `webhook_*` (#652),
+     governance-transparency (#817) and decentralization (#816) gauges.
+- **Reproduce:** `npm ci && npm run build:packages && npm run build --workspace=api`.
+- **Repeated root cause (rule 3):** `Build API` also failed the 2026-11-23,
+  12-07 and 12-14 scheduled runs (45151435600, 47802255626, 49335416096).
+  This needs a tracked reliability action labelled `postmortem-action`, so
+  that `weekly-review-actions.yml` picks it up: restore the API build, then
+  require the `ci.yml` api job as a status check on `main`.
+- **Load-test outcome:** not measured. There is no p95/p99 latency, error rate
+  or throughput. RTO/RPO do not apply to the load-test drill. Record the first
+  run after the build is restored.
 
 ## Rules
 
