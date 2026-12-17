@@ -13,10 +13,12 @@ resources:
   - aggregator/deployment.yaml
   - aggregator/service.yaml
   - aggregator/hpa.yaml
+  - aggregator/pdb.yaml
   - api/deployment-stable.yaml
   - api/deployment-canary.yaml
   - api/service.yaml
   - api/hpa.yaml
+  - api/pdb.yaml
   - timescaledb/statefulset.yaml
   - timescaledb/service.yaml
   - timescaledb/rbac.yaml

@@ -123,6 +123,20 @@ spec:
           configMap:
             name: grafana-mesh-dashboard
 ---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: grafana-pdb
+  namespace: istio-system
+  labels:
+    app: grafana
+spec:
+  maxUnavailable: 1
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      app: grafana
+---
 apiVersion: v1
 kind: ConfigMap
 metadata:
