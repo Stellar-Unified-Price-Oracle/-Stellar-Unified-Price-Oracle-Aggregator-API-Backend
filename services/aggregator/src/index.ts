@@ -47,6 +47,8 @@ import {
 import { WebSocketServer } from './infrastructure/ws-server';
 import { HealthServer } from './observability/health-server';
 import { GracefulShutdownCoordinator, type ShutdownHooks } from './infrastructure/shutdown';
+import { PollLoop } from './infrastructure/poll-loop';
+import { isAbortError, throwIfAborted } from './infrastructure/abort';
 import AlertManager from './observability/alert-manager';
 import { sourceCircuitBreaker } from './price-aggregation/source-circuit-breaker';
 import { eventBus } from './domain-events';
@@ -166,7 +168,7 @@ let publisher: ContractPublisher | null = null;
 // Issue #579 — readiness flag flipped before any other shutdown step.
 let shutdownInProgress = false;
 
-async function poll(): Promise<AggregatedPrice[]> {
+async function poll(signal?: AbortSignal): Promise<AggregatedPrice[]> {
   // Issue #741 — evaluate brownout tier at the start of every cycle. Price
   // freshness and publication are never gated; only non-critical work is shed.
   const tierChange = brownoutPolicy.evaluate();
@@ -191,8 +193,11 @@ async function poll(): Promise<AggregatedPrice[]> {
   const cellAssets = cellTopology ? cellTopology.assets : config.assets;
 
   for (const source of sources) {
-    const prices = await source.fetchAll(cellAssets);
+    const prices = await source.fetchAll(cellAssets, signal);
     for (const price of prices) {
+      // Issue #575 — a poll aborted on its deadline must not write anything:
+      // the next cycle may already own this round's history and submission.
+      throwIfAborted(signal);
       recordProviderFreshness(price);
       if (shadowSourceNames.has(price.source.toLowerCase())) {
         recordShadowObservation(price, aggregator.getFreshSourcePricesForAsset(price.asset));
@@ -261,6 +266,7 @@ async function poll(): Promise<AggregatedPrice[]> {
   }
 
   pipelineStageLatencyMs.observe({ stage: 'source_fetch', status: 'ok' }, performance.now() - sourceFetchStarted);
+  throwIfAborted(signal);
 
   const aggregationStarted = performance.now();
   const aggregated = aggregator.getAllPrices();
@@ -278,6 +284,7 @@ async function poll(): Promise<AggregatedPrice[]> {
   if (replicationPublisher) void replicationPublisher.publish();
   const allSourceNames = ['chainlink', 'redstone', 'band', 'reflector'];
   for (const ap of aggregated) {
+    throwIfAborted(signal);
     // Publish PriceAggregatedEvent
     eventBus.publish({
       type: 'price_aggregated',
@@ -437,8 +444,10 @@ async function poll(): Promise<AggregatedPrice[]> {
     logger.warn(`Unhealthy sources: ${unhealthy.map((s) => s.name).join(', ')}`);
   }
 
+  throwIfAborted(signal);
   if (config.soroban.contractId && publisher) {
-    const published = await tryCatchAsync(() => publisher!.publishAggregated(aggregated));
+    const published = await tryCatchAsync(() => publisher!.publishAggregated(aggregated, { signal }));
+    if (!published.ok && isAbortError(published.error, signal)) throw published.error;
     if (!published.ok) {
       logger.error('Failed to publish aggregated prices to the contract', {
         assetCount: aggregated.length,
@@ -458,6 +467,7 @@ async function poll(): Promise<AggregatedPrice[]> {
     // contract itself stops receiving submissions, independent of whether
     // this aggregator process looks healthy.
     for (const asset of cellTopology ? cellTopology.assets : config.assets) {
+      throwIfAborted(signal);
       const onChainTimestamp = await publisher.getOnChainTimestamp(asset);
       if (onChainTimestamp === null) continue;
 
@@ -476,6 +486,7 @@ async function poll(): Promise<AggregatedPrice[]> {
     }
   }
 
+  throwIfAborted(signal);
   lastAggregated = aggregated;
 
   for (const source of sources) {
@@ -688,81 +699,34 @@ async function main(): Promise<void> {
   serviceStartupDurationMs.set({ service: 'aggregator' }, startupTimeMs);
   logger.info(`Aggregator startup complete in ${startupTimeMs}ms`);
 
-  // Issue #575 — Self-scheduling poll loop with single-flight execution and deadline
-  let isPolling = false;
-  let pollTimeout: NodeJS.Timeout | null = null;
-  let isShuttingDown = false;
-  let consecutiveOverruns = 0;
+  // Issue #575 — self-scheduling, single-flight poll loop. A cycle that hits
+  // its deadline is aborted and stays in flight until poll() has actually
+  // returned, so an orphaned poll can never overlap the next cycle.
   const OVERRUN_ALERT_THRESHOLD = 3;
-
-  // Issue #579 — resolved when the cycle in flight at shutdown time finishes;
-  // the shutdown coordinator awaits it under the drain deadline.
-  let resolveInFlightCycle: (() => void) | null = null;
-
-  async function runPollWithDeadline(deadlineMs: number): Promise<AggregatedPrice[]> {
-    let timer: NodeJS.Timeout;
-    const timeoutPromise = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`Poll cycle exceeded deadline of ${deadlineMs}ms`)), deadlineMs);
-    });
-    try {
-      return await Promise.race([poll(), timeoutPromise]);
-    } finally {
-      clearTimeout(timer!);
-    }
-  }
-
-  async function executeCycle(): Promise<void> {
-    if (isShuttingDown) return;
-
-    if (isPolling) {
+  const pollLoop = new PollLoop<AggregatedPrice[]>({
+    intervalMs: config.pollingIntervalMs,
+    deadlineMs: Math.max(10_000, config.pollingIntervalMs * 1.5),
+    run: (signal) => poll(signal),
+    onResult: (prices) => wss.broadcast({ type: 'price_update', data: prices }),
+    onError: (err, aborted) => {
+      logger.error(aborted ? 'Poll cycle aborted; its remaining writes were discarded' : 'Poll cycle failed', err);
+    },
+    onOverrun: (consecutive) => {
       pollCycleOverrunsTotal.inc();
-      consecutiveOverruns++;
       logger.warn('[PollLoop] Overrun detected: previous cycle still in flight; skipping overlapping tick');
-      if (consecutiveOverruns >= OVERRUN_ALERT_THRESHOLD) {
-        logger.error(`[PollLoop] Sustained overrun alert: ${consecutiveOverruns} consecutive cycles exceeded polling interval ${config.pollingIntervalMs}ms`);
+      if (consecutive >= OVERRUN_ALERT_THRESHOLD) {
+        logger.error(`[PollLoop] Sustained overrun alert: ${consecutive} consecutive cycles exceeded polling interval ${config.pollingIntervalMs}ms`);
       }
-      return;
-    }
-
-    isPolling = true;
-    const cycleStart = performance.now();
-    const deadlineMs = Math.max(10_000, config.pollingIntervalMs * 1.5);
-
-    try {
-      const prices = await runPollWithDeadline(deadlineMs);
-      wss.broadcast({ type: 'price_update', data: prices });
-    } catch (err) {
-      logger.error('Poll cycle failed or timed out', err);
-    } finally {
-      const elapsedMs = performance.now() - cycleStart;
-      isPolling = false;
+    },
+    onCycleComplete: (elapsedMs, overran) => {
       pollCycleDurationMs.observe(elapsedMs);
-
-      if (elapsedMs > config.pollingIntervalMs) {
+      if (overran) {
         pollCycleOverrunsTotal.inc();
-        consecutiveOverruns++;
         logger.warn(`[PollLoop] Cycle duration ${elapsedMs.toFixed(0)}ms exceeded interval ${config.pollingIntervalMs}ms`);
-      } else {
-        consecutiveOverruns = 0;
       }
-
-      // Issue #579 — release the shutdown coordinator if it is waiting on us.
-      if (resolveInFlightCycle) {
-        const resolve = resolveInFlightCycle;
-        resolveInFlightCycle = null;
-        resolve();
-      }
-
-      if (!isShuttingDown) {
-        // Overrun policy: skip tick and schedule next execution after remaining interval or minimum 1000ms delay
-        const nextDelay = Math.max(1000, config.pollingIntervalMs - elapsedMs);
-        pollTimeout = setTimeout(executeCycle, nextDelay);
-      }
-    }
-  }
-
-  // Schedule first self-scheduling recurring tick
-  pollTimeout = setTimeout(executeCycle, config.pollingIntervalMs);
+    },
+  });
+  pollLoop.start();
 
   // Issue #741 — file archival is a non-critical background job; it is started
   // only when the current tier permits it and re-evaluated on tier changes.
@@ -776,27 +740,14 @@ async function main(): Promise<void> {
   const shutdownHooks: ShutdownHooks = {
     flipReadiness: () => {
       shutdownInProgress = true;
-      isShuttingDown = true;
+      pollLoop.stop();
       logger.info('[Shutdown] Readiness flipped to not-ready; waiting for the in-flight poll cycle to finish');
     },
     stopScheduledWork: () => {
-      if (pollTimeout) {
-        clearTimeout(pollTimeout);
-        pollTimeout = null;
-      }
+      pollLoop.stop();
       fileArchival.stop();
     },
-    waitForInFlightCycle: async () => {
-      if (!isPolling) return true;
-      const drained = await Promise.race([
-        new Promise<boolean>((resolve) => {
-          resolveInFlightCycle = () => resolve(true);
-        }),
-        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), config.shutdown.drainDeadlineMs)),
-      ]);
-      resolveInFlightCycle = null;
-      return drained;
-    },
+    waitForInFlightCycle: () => pollLoop.waitForIdle(config.shutdown.drainDeadlineMs),
     drainRetryQueue: async () => {
       if (!publisher) return;
       await publisher.shutdown();
