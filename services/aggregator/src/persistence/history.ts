@@ -24,6 +24,12 @@ export const DATA_DIR = process.env.HISTORY_DIR
   : path.resolve(__dirname, '../../data');
 export const QUARANTINE_DIR = path.join(DATA_DIR, 'quarantine');
 export const HISTORY_FILE = (asset: string) => path.join(DATA_DIR, `history-${asset.toLowerCase()}.json`);
+export const HISTORY_JOURNAL_FILE = (asset: string) => path.join(DATA_DIR, `history-${asset.toLowerCase()}.jsonl`);
+
+/** The append-only journal that sits next to a snapshot file (issue #524). */
+export function journalPathFor(snapshotPath: string): string {
+  return `${snapshotPath.replace(/\.json$/, '')}.jsonl`;
+}
 
 export type HistoryFailureReason = 'unreadable' | 'undecryptable' | 'malformed';
 
@@ -75,7 +81,7 @@ export function historyEncryptionEnabled(): boolean {
   return config.security.encryption.encryptHistory && isEncryptionConfigured();
 }
 
-function describeCause(err: unknown): string {
+export function describeCause(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
@@ -90,7 +96,7 @@ function classifyFailure(err: unknown): HistoryFailureReason {
   return 'unreadable';
 }
 
-function buildReadError(filePath: string, err: unknown): HistoryReadError {
+export function buildReadError(filePath: string, err: unknown): HistoryReadError {
   const reason = classifyFailure(err);
   return new HistoryReadError(
     `Failed to read history file ${filePath} (${reason}): ${describeCause(err)}`,
@@ -115,6 +121,10 @@ export function readHistoryFileStatus(filePath: string): HistoryFileStatus {
     return { state: 'unreadable', reason: error.reason, error };
   }
 
+  return parseSnapshotPayload(raw, filePath);
+}
+
+export function parseSnapshotPayload(raw: string, filePath: string): HistoryFileStatus {
   if (!raw.trim()) return { state: 'empty' };
 
   try {
@@ -130,11 +140,89 @@ export function readHistoryFileStatus(filePath: string): HistoryFileStatus {
   }
 }
 
+function isHistoryEntry(value: unknown): value is HistoricalPriceEntry {
+  const v = value as Partial<HistoricalPriceEntry> | null;
+  return (
+    typeof v === 'object' && v !== null &&
+    typeof v.price === 'string' &&
+    typeof v.decimals === 'number' &&
+    typeof v.source === 'string' &&
+    typeof v.timestamp === 'number'
+  );
+}
+
+export interface JournalParseResult {
+  entries: HistoricalPriceEntry[];
+  /** Bytes up to and including the last complete line. */
+  validBytes: number;
+  /** A trailing line without its newline: an append interrupted by a crash. */
+  tornTail: boolean;
+}
+
+/**
+ * Issue #524 — parse an append-only journal. Each complete line is one entry,
+ * optionally encrypted on its own. Only the final unterminated line may be
+ * partial (a crash mid-append); it is reported, never returned. Any complete
+ * line that does not parse is corruption and throws.
+ */
+export function parseJournal(raw: string): JournalParseResult {
+  const lastNewline = raw.lastIndexOf('\n');
+  const complete = lastNewline === -1 ? '' : raw.slice(0, lastNewline + 1);
+  const tail = lastNewline === -1 ? raw : raw.slice(lastNewline + 1);
+  const entries: HistoricalPriceEntry[] = [];
+  for (const line of complete.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const parsed = JSON.parse(isEncrypted(trimmed) ? decrypt(trimmed) : trimmed) as unknown;
+    if (!isHistoryEntry(parsed)) throw new SyntaxError('history journal line is not a price entry');
+    entries.push(parsed);
+  }
+  return { entries, validBytes: Buffer.byteLength(complete), tornTail: tail.trim().length > 0 };
+}
+
+export function serializeJournalLine(entry: HistoricalPriceEntry): string {
+  const json = JSON.stringify(entry);
+  return `${historyEncryptionEnabled() ? encrypt(json) : json}\n`;
+}
+
+export function serializeSnapshot(history: HistoricalPriceEntry[]): string {
+  const serialized = JSON.stringify(history);
+  return historyEncryptionEnabled() ? encrypt(serialized) : serialized;
+}
+
+function entryKey(entry: HistoricalPriceEntry): string {
+  return `${entry.source}|${entry.timestamp}|${entry.price}`;
+}
+
+/**
+ * Snapshot first, then journal entries the snapshot does not already hold. A
+ * crash between a compaction's snapshot rename and its journal removal leaves
+ * both copies on disk; this keeps them from being read twice.
+ */
+export function mergeSnapshotAndJournal(
+  snapshot: HistoricalPriceEntry[],
+  journal: HistoricalPriceEntry[],
+): HistoricalPriceEntry[] {
+  if (journal.length === 0) return snapshot;
+  const inSnapshot = new Set(snapshot.map(entryKey));
+  return [...snapshot, ...journal.filter((entry) => !inSnapshot.has(entryKey(entry)))];
+}
+
+function readJournalEntries(journalPath: string): HistoricalPriceEntry[] {
+  if (!fs.existsSync(journalPath)) return [];
+  try {
+    return parseJournal(fs.readFileSync(journalPath, 'utf-8')).entries;
+  } catch (err) {
+    throw buildReadError(journalPath, err);
+  }
+}
+
+/** The snapshot plus its append-only journal, as one ordered history. */
 export function readHistoryFile(filePath: string): HistoricalPriceEntry[] {
   const status = readHistoryFileStatus(filePath);
   if (status.state === 'unreadable') throw status.error;
-  if (status.state === 'ok') return status.entries;
-  return [];
+  const snapshot = status.state === 'ok' ? status.entries : [];
+  return mergeSnapshotAndJournal(snapshot, readJournalEntries(journalPathFor(filePath)));
 }
 
 function fsyncBestEffort(tmpPath: string): void {
@@ -169,9 +257,7 @@ function writePayloadAtomically(filePath: string, payload: string): void {
 }
 
 export function writeHistoryFile(filePath: string, history: HistoricalPriceEntry[]): void {
-  const serialized = JSON.stringify(history);
-  const payload = historyEncryptionEnabled() ? encrypt(serialized) : serialized;
-  writePayloadAtomically(filePath, payload);
+  writePayloadAtomically(filePath, serializeSnapshot(history));
 }
 
 /**
@@ -203,7 +289,7 @@ export function verifyHistoryFile(filePath: string, expected: HistoricalPriceEnt
  * Move a file that failed to parse out of the active history namespace so the
  * next append cannot destroy it. Returns the quarantine path.
  */
-function quarantineHistoryFile(filePath: string, asset: string, reason: HistoryFailureReason): string {
+export function quarantineHistoryFile(filePath: string, asset: string, reason: HistoryFailureReason): string {
   fs.mkdirSync(QUARANTINE_DIR, { recursive: true });
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const target = path.join(QUARANTINE_DIR, `history-${asset.toLowerCase()}-${reason}-${stamp}.json`);
@@ -211,7 +297,7 @@ function quarantineHistoryFile(filePath: string, asset: string, reason: HistoryF
   return target;
 }
 
-function recordIntegrityFailure(
+export function recordIntegrityFailure(
   operation: 'read' | 'quarantine' | 'write',
   asset: string,
   reason: HistoryFailureReason,
@@ -235,7 +321,7 @@ function recordIntegrityFailure(
  * Drop entries older than the retention window, then keep only the newest
  * maxEntries (issue #214). Entry timestamps are Unix seconds.
  */
-function pruneHistory(history: HistoricalPriceEntry[]): HistoricalPriceEntry[] {
+export function pruneHistory(history: HistoricalPriceEntry[]): HistoricalPriceEntry[] {
   const { maxEntries, retentionSeconds } = config.history;
   let pruned = history;
 

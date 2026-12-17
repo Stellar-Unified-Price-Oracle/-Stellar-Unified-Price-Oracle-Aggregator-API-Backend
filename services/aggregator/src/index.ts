@@ -6,9 +6,9 @@ import { ChainlinkSource, RedstoneSource, BandSource, ReflectorSource } from './
 import { PriceAggregator } from './price-aggregation/aggregator';
 import { anomalyDetector } from './price-aggregation/anomaly-detector';
 import { driftDetector } from './price-aggregation/drift-detector';
-import { AggregatedPrice, type OracleSourceName } from './infrastructure/types';
+import { AggregatedPrice, type NormalizedPrice, type OracleSourceName } from './infrastructure/types';
 import { ContractPublisher } from './contract-publishing/publisher';
-import { appendHistoricalPrice } from './persistence/history';
+import { historyWriter, type HistoryRoundEntry } from './persistence/history-writer';
 import { appendUptimeSnapshot } from './persistence/uptime-history';
 import { FileArchivalService } from './persistence/file-archival';
 import { RegionPriceReplicator } from './replication/region-price-replicator';
@@ -185,6 +185,9 @@ async function poll(signal?: AbortSignal): Promise<AggregatedPrice[]> {
 
   const sources: BaseSource[] = pollSources;
   const sourcePricesByAsset: Map<string, { source: string; price: string }[]> = new Map();
+  // Issue #524 — file-backed history is collected for the whole round and
+  // written once per asset after the fetch phase, asynchronously.
+  const roundHistory: (HistoryRoundEntry & { price: NormalizedPrice })[] = [];
   const sourceFetchStarted = performance.now();
 
   // Issue #736 — only poll the feeds assigned to this deployment's cell. A
@@ -235,16 +238,16 @@ async function poll(signal?: AbortSignal): Promise<AggregatedPrice[]> {
             logHistoryGapRisk(price, 'db_append_failed', err);
           }
         } else {
-          try {
-            appendHistoricalPrice(price.asset, price.price.toString(), price.decimals, price.source, price.timestamp);
-            lastPersistedHistoryAt.set(price.asset, price.timestamp);
-          } catch (err) {
-            logHistoryGapRisk(price, 'file_append_failed', err);
-            logger.error('Failed to append historical price for asset', {
-              asset: price.asset,
-              error: err instanceof Error ? err.message : String(err),
-            });
-          }
+          roundHistory.push({
+            asset: price.asset,
+            price,
+            entry: {
+              price: price.price.toString(),
+              decimals: price.decimals,
+              source: price.source,
+              timestamp: price.timestamp,
+            },
+          });
         }
       } else {
         brownoutShedTotal.inc({ feature: 'history_persistence' });
@@ -267,6 +270,26 @@ async function poll(signal?: AbortSignal): Promise<AggregatedPrice[]> {
 
   pipelineStageLatencyMs.observe({ stage: 'source_fetch', status: 'ok' }, performance.now() - sourceFetchStarted);
   throwIfAborted(signal);
+
+  if (roundHistory.length > 0) {
+    const historyResult = await historyWriter.writeRound(roundHistory);
+    for (const item of roundHistory) {
+      const failure = historyResult.failed.get(item.asset);
+      if (failure) {
+        logHistoryGapRisk(item.price, 'file_append_failed', failure.error);
+      } else {
+        lastPersistedHistoryAt.set(item.asset, item.price.timestamp);
+      }
+    }
+    for (const [asset, failure] of historyResult.failed) {
+      logger.error('Failed to append historical prices for asset', {
+        asset,
+        entries: failure.entries.length,
+        error: failure.error instanceof Error ? failure.error.message : String(failure.error),
+      });
+    }
+    throwIfAborted(signal);
+  }
 
   const aggregationStarted = performance.now();
   const aggregated = aggregator.getAllPrices();
