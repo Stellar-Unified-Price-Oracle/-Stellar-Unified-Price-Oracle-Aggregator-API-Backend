@@ -16,6 +16,7 @@ matter to recovery objectives.
 | 2026-11-15 | Backup/restore (`backup-restore-test.yml`) | failure | not measured | not measured | [run 42410884912](https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/actions/runs/42410884912) / #955, remediated in PR closing #955 |
 | 2026-11-19 | Backup/restore, remediation re-run (local, not scheduled) | pass | 0.9 s | 0 rows lost | PR closing #861 |
 | 2026-11-22 | Backup/restore (`backup-restore-test.yml`) | failure | not measured | not measured | [run 44999135600](https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/actions/runs/44999135600), `Run restore tester` started in the wrong working directory |
+| 2026-11-29 | Backup/restore (`backup-restore-test.yml`) | failure | not measured | not measured | [run 46241119523](https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/actions/runs/46241119523), same root cause as 2026-11-22 |
 | _add on each drill_ | Chaos engineering (`chaos-engineering.yml`) | | | n/a | |
 | 2026-10-25 | Chaos engineering (`chaos-engineering.yml`) | failure | not measured | n/a | [run 40178881197](https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/actions/runs/40178881197) / #862 |
 | 2026-11-01 | Chaos engineering (`chaos-engineering.yml`) | failure | not measured | n/a | [run 41300387625](https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/actions/runs/41300387625) / #898, remediated by #862 |
@@ -72,6 +73,23 @@ matter to recovery objectives.
   including temp-DB setup, took 527 ms. These figures come from the fixture,
   not from production-sized data. The history-files check verified 0 files
   because `data/` is gitignored and absent on the runner.
+
+### 2026-11-29 backup/restore failure (run 46241119523)
+
+- **What failed:** the same error as on 2026-11-22. The run used `3ef190e`,
+  after #1008 (the #955 log update) had merged. #1008 changed only this log,
+  so the workflow still ran the tester from the repository root.
+- **Repeated root cause (rule 3):** this is the second consecutive drill to
+  fail on the working-directory mismatch. The tracked action is the
+  `working-directory: api` fix plus a regression guard,
+  `scripts/tests/backup-restore-workflow.test.mjs`. CI runs it with the other
+  `scripts/tests` suites, and it fails if the run step loses its working
+  directory or stops loading the tester from `./dist`.
+  A `postmortem-action` issue still needs to be opened so that
+  `weekly-review-actions.yml` picks it up until a scheduled run passes.
+- **RTO/RPO:** not measured on the scheduled run. The local remediation re-run
+  under the 2026-11-22 entry is the only measurement so far. Record the next
+  scheduled run here.
 
 ### 2026-11-25 load tests failure (run 42588451219)
 
