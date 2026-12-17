@@ -290,6 +290,7 @@ async function poll(): Promise<AggregatedPrice[]> {
       name: s.name,
       healthy: s.health.healthy,
       uptime: `${s.health.uptimePercent}%`,
+      uptimeWindow: s.health.uptimeWindow,
       consecutiveFailures: s.health.consecutiveFailures,
     }));
     logger.info(`Aggregated ${ap.asset}: ~$${usdPrice} (sources: ${ap.sources.join(', ')}, confidence: ${(ap.confidence * 100).toFixed(0)}%)`, { health: healthStatuses });
@@ -478,6 +479,7 @@ async function poll(): Promise<AggregatedPrice[]> {
   lastAggregated = aggregated;
 
   for (const source of sources) {
+    source.refreshUptime();
     // Issue #741 — uptime history snapshots are non-critical background work.
     if (brownoutPolicy.isFeatureEnabled('uptime_history')) {
       appendUptimeSnapshot(source.name, source.health);

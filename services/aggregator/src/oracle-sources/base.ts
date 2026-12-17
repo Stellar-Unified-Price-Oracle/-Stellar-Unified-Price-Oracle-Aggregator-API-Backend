@@ -30,6 +30,7 @@ import {
 } from './response-validation';
 import { capabilityRegistry, type ProviderCapabilities } from './capabilities';
 import AlertManager from '../observability/alert-manager';
+import { UptimeWindow } from './uptime-window';
 
 const SLA_THRESHOLD_SECONDS = 5;
 
@@ -86,6 +87,8 @@ export abstract class BaseSource {
   /** Issue #684 — capability profile this source negotiates against. */
   abstract capabilities: ProviderCapabilities;
 
+  protected readonly uptimeWindow = new UptimeWindow();
+
   health: SourceHealthStatus = {
     healthy: true,
     lastSuccess: null,
@@ -94,6 +97,7 @@ export abstract class BaseSource {
     totalRequests: 0,
     totalFailures: 0,
     uptimePercent: 100,
+    uptimeWindow: this.uptimeWindow.describe(),
   };
 
   /** Issue #584 — response schema this adapter validates against. */
@@ -103,7 +107,6 @@ export abstract class BaseSource {
   lastInvalidPayloadAt: number | null = null;
   invalidPayloadCount = 0;
 
-  private startedAt = Date.now();
   private readonly payloadValidation = new AsyncLocalStorage<{ invalid: boolean }>();
 
   protected normalize(
@@ -246,9 +249,9 @@ export abstract class BaseSource {
           this.health.consecutiveFailures++;
           this.health.lastFailure = Math.floor(Date.now() / 1000);
           this.health.healthy = this.health.consecutiveFailures < 3;
-          this.health.uptimePercent = this.calcUptime();
           sourceCircuitBreaker.recordFailure(this.name);
         }
+        this.recordUptimeSample(!invalid);
         return this.failedOutcome(invalid ? 'invalid-payload' : 'no-price', failure);
       }
 
@@ -271,6 +274,7 @@ export abstract class BaseSource {
       this.health.lastSuccess = Math.floor(Date.now() / 1000);
       this.health.consecutiveFailures = 0;
       this.health.healthy = true;
+      this.recordUptimeSample(true);
       sourceCircuitBreaker.recordSuccess(this.name);
       return { price };
     } catch (err) {
@@ -286,7 +290,7 @@ export abstract class BaseSource {
         this.health.healthy = false;
       }
 
-      this.health.uptimePercent = this.calcUptime();
+      this.recordUptimeSample(false);
       sourceCircuitBreaker.recordFailure(this.name);
 
       const failure = classifyProviderError(err);
@@ -316,10 +320,14 @@ export abstract class BaseSource {
     return { price: null, failureKind, failure };
   }
 
-  private calcUptime(): number {
-    const elapsed = Date.now() - this.startedAt;
-    if (elapsed === 0) return 100;
-    const failureRatio = this.health.totalFailures / Math.max(this.health.totalRequests, 1);
-    return Math.round((1 - failureRatio) * 100);
+  protected recordUptimeSample(ok: boolean): void {
+    this.uptimeWindow.record(ok);
+    this.refreshUptime();
+  }
+
+  refreshUptime(): number {
+    this.health.uptimePercent = this.uptimeWindow.uptimePercent();
+    this.health.uptimeWindow = this.uptimeWindow.describe();
+    return this.health.uptimePercent;
   }
 }
