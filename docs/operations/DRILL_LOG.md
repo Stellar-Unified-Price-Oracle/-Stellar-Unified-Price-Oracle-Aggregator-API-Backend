@@ -19,6 +19,7 @@ matter to recovery objectives.
 | 2026-10-25 | Chaos engineering (`chaos-engineering.yml`) | failure | not measured | n/a | [run 40178881197](https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/actions/runs/40178881197) / #862 |
 | 2026-11-01 | Chaos engineering (`chaos-engineering.yml`) | failure | not measured | n/a | [run 41300387625](https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/actions/runs/41300387625) / #898, remediated by #862 |
 | 2026-11-15 | Chaos engineering (`chaos-engineering.yml`) | failure | not measured | n/a | [run 43710704270](https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/actions/runs/43710704270) / #957, same root cause as #862, fixed by #983 |
+| 2026-11-16 | Load tests (`load-tests.yml`) | failure | not measured | n/a | [run 43833447136](https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/actions/runs/43833447136) / #961, same root cause as #861, fixed by #983 |
 
 ### 2026-10-25 backup/restore failure (#861)
 
@@ -106,6 +107,19 @@ matter to recovery objectives.
   scheduled run on `main` since then (2026-11-22, 11-29, 12-06, 12-13) has
   passed manifest validation.
 - **RTO/RPO:** not measured; RPO is n/a for this drill.
+
+### 2026-11-16 load tests failure (#961)
+
+- **What failed:** `load-test-full → Install dependencies`. `npm ci` exited with
+  `EUSAGE: Missing: @stellar-oracle/sdk-bindings@1.0.0 from lock file`, so the
+  API was never built and k6 never ran.
+- **Root cause:** the same out-of-sync `package-lock.json` as the backup/restore
+  failures #861 and #896 (rule 3). The run checked out commit `7771173`.
+- **Remediation:** `d34be95` added the workspace to the lockfile, merged as
+  #983 on 2026-11-19. `npm ci` has passed in every load-test run since; those
+  runs now stop at `Build API` instead (see #1013).
+- **Load-test outcome:** not measured. There is no p95/p99 latency, error rate
+  or throughput for this run. RTO/RPO do not apply to the load-test drill.
 
 ## Rules
 
