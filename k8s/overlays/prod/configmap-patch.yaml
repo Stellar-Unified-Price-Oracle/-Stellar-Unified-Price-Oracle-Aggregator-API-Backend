@@ -8,3 +8,5 @@ data:
   DATABASE_URL: postgresql://oracle:oracle@timescaledb.stellar-oracle-prod.svc.cluster.local:5432/stellar_oracle
   CACHE_TTL_MS: "10000"
   RATE_LIMIT_MAX: "200"
+  SOROBAN_RPC_URL: https://soroban-testnet.stellar.org
+  NETWORK_PASSPHRASE: Test SDF Network ; September 2015
