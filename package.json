@@ -69,7 +69,8 @@
     "husky": "^9.1.0"
   },
   "overrides": {
-    "toml": "^4.2.0",
-    "undici": "^6.28.0"
+    "follow-redirects": "^1.16.2",
+    "toml": "^5.0.1",
+    "undici": "^6.29.1"
   }
 }

@@ -128,6 +128,9 @@ jobs:
       - name: Audit workspace packages (fails on newly introduced known-CVE deps)
         run: npm ci --ignore-scripts && npm audit --audit-level=high --workspaces
 
+      - name: Every remaining advisory has a current triage decision
+        run: node scripts/check-npm-audit-triage.mjs
+
   lockfile-integrity:
     name: Verify lockfiles are committed and in sync
     runs-on: ubuntu-latest

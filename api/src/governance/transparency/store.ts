@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import type { ZodType, ZodTypeDef } from 'zod';
+import type { ZodType } from 'zod';
 
 export type TransparencyArtifactName =
   | 'governance-snapshot.json'
@@ -37,7 +37,7 @@ export interface LoadedArtifact<T> {
   modifiedAt: string | null;
 }
 
-function describeIssues(error: { issues: Array<{ path: Array<string | number>; message: string }> }): string {
+function describeIssues(error: { issues: Array<{ path: PropertyKey[]; message: string }> }): string {
   return error.issues
     .slice(0, 5)
     .map((issue) => `${issue.path.join('.') || '<root>'}: ${issue.message}`)
@@ -46,7 +46,7 @@ function describeIssues(error: { issues: Array<{ path: Array<string | number>; m
 
 export function readArtifact<T>(
   name: TransparencyArtifactName,
-  schema: ZodType<T, ZodTypeDef, any>,
+  schema: ZodType<T, any>,
 ): LoadedArtifact<T> {
   const artifactPath = path.join(transparencyDir(), name);
 
