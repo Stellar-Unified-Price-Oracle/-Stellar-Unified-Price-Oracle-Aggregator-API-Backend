@@ -39,7 +39,7 @@ jobs:
       contents: read
       packages: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 2
 
@@ -53,7 +53,7 @@ jobs:
           fi
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -118,7 +118,7 @@ jobs:
     environment: staging
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 2
 
@@ -188,7 +188,7 @@ jobs:
           EOF
 
       - name: Upload drill report artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: drill-report-${{ github.run_id }}
           path: logs/drill-report.md
@@ -221,7 +221,7 @@ jobs:
       - name: Record drill outcome
         id: outcome
         if: always() && github.event_name == 'schedule'
-        uses: actions/github-script@v7
+        uses: actions/github-script@v8
         env:
           DRILL_STATUS: ${{ job.status }}
           DRILL_TTR: ${{ steps.ttr.outputs.ttr_readable }}
@@ -256,7 +256,7 @@ jobs:
 
       - name: Auto-close drill issue on success
         if: always() && github.event_name == 'schedule' && job.status == 'success'
-        uses: actions/github-script@v7
+        uses: actions/github-script@v8
         env:
           ISSUE_NUMBER: ${{ steps.outcome.outputs.issue-number }}
           ARTIFACT_NAME: drill-report-${{ github.run_id }}

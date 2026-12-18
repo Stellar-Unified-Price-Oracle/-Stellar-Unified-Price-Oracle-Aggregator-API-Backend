@@ -11,9 +11,6 @@ on:
     - cron: '0 1 * * 0'
   workflow_dispatch:
 
-env:
-  NODE_VERSION: '20'
-
 jobs:
   restore-test:
     name: Restore integrity test
@@ -35,11 +32,11 @@ jobs:
           --health-retries 5
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
-          node-version: ${{ env.NODE_VERSION }}
+          node-version-file: .nvmrc
           cache: 'npm'
           cache-dependency-path: package-lock.json
 
@@ -171,7 +168,7 @@ jobs:
 
       - name: Upload restore report artifact
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: restore-report
           path: /tmp/restore-report/
@@ -189,7 +186,7 @@ jobs:
     needs: [restore-test]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/github-script@v7
+      - uses: actions/github-script@v8
         env:
           DRILL_STATUS: ${{ contains(needs.*.result, 'failure') && 'failure' || 'success' }}
         with:
