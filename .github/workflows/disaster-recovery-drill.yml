@@ -84,6 +84,7 @@ jobs:
     environment: staging
     permissions:
       contents: write
+      issues: write
     steps:
       - uses: actions/checkout@v6
 
@@ -236,26 +237,10 @@ jobs:
 
       - name: Record drill outcome
         if: always() && github.event_name == 'schedule'
-        uses: actions/github-script@v8
-        env:
-          DRILL_STATUS: ${{ job.status }}
-          DRILL_RESULT: ${{ steps.report.outputs.overall }}
+        uses: ./.github/actions/record-drill-outcome
         with:
-          script: |
-            const status = process.env.DRILL_STATUS;
-            const body = [
-              `Workflow: ${context.workflow}`,
-              `Run: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
-              `Status: ${status}`,
-              `Drill result: ${process.env.DRILL_RESULT || 'n/a'}`,
-              'RTO/RPO: record the achieved values from the drill report artifact.',
-              '',
-              'Outcome is durable here and in the dr-drill-report artifact.',
-            ].join('\n');
-            await github.rest.issues.create({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              title: `[drill] regional failover ${new Date().toISOString().slice(0, 10)}: ${status}`,
-              body,
-              labels: ['drill-outcome', 'operations'],
-            });
+          drill: regional failover
+          status: ${{ job.status }}
+          details: |
+            Drill result: ${{ steps.report.outputs.overall || 'n/a' }}
+            RTO/RPO: see the dr-drill-report-${{ github.run_number }} artifact.
