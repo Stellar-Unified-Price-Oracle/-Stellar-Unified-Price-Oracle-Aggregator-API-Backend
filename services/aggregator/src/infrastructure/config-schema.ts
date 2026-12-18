@@ -219,6 +219,10 @@ const envShape = {
     NETWORK_PASSPHRASE: z.string().min(1, 'must not be empty').default('Test SDF Network ; September 2015'),
     ADMIN_SECRET_KEY: z.string().default(''),
 
+    ONCHAIN_EXPORTER_ENABLED: boolVar(true),
+    ONCHAIN_EXPORTER_POLL_MS: intVar(15000, 1000, 600_000),
+    ONCHAIN_EXPORTER_START_LEDGER: intVar(0, 0, 4_294_967_295),
+
     CANARY_FAILURE_THRESHOLD: intVar(3, 1, 100),
     CANARY_AUTO_ROLLBACK: boolVar(true),
     SURGE_LIMITS_ENABLED: boolVar(false),

@@ -3,7 +3,7 @@
 
 # Runbook: Price Anomaly Detected
 
-**Linked alerts:** `PriceDeviation`, `stellar_oracle_anomalies_detected_total > 0`
+**Linked alerts:** `PriceDeviation`, `oracle_anomalies_detected_total > 0`
 **Severity:** P2 (single anomaly) / P1 (sustained anomalies across assets)
 
 ## Symptoms
@@ -17,7 +17,7 @@
 
 ```bash
 # 1. Check anomaly metrics in Prometheus
-# stellar_oracle_anomalies_detected_total{asset="XLM"}
+# oracle_anomalies_detected_total{asset="XLM"}
 
 # 2. Check recent price history for the affected asset
 curl "https://<api-host>/api/v1/history/XLM?limit=20" | jq '.data.prices[] | {price, timestamp, source}'
@@ -43,7 +43,7 @@ curl "https://<api-host>/api/v1/prices/XLM" | jq '.data'
 
 ### False positive rate
 
-Monitor `stellar_oracle_anomalies_detected_total` vs confirmed incidents. If false positives are high, tune sensitivity:
+Monitor `oracle_anomalies_detected_total` vs confirmed incidents. If false positives are high, tune sensitivity:
 
 1. Open `services/aggregator/src/price-aggregation/anomaly-detector.ts`
 2. Call `anomalyDetector.setConfig(asset, { zScoreThreshold: 4.0 })` to reduce sensitivity

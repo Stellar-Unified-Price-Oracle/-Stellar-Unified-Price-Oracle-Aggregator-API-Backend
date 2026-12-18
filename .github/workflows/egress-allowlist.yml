@@ -30,7 +30,7 @@ jobs:
     name: Validate NetworkPolicy manifests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Install kustomize + kubeconform
         run: |
@@ -55,7 +55,7 @@ jobs:
     name: Verify RFC-1918 blocks are present in base NetworkPolicy
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Ensure private IP ranges are blocked
         run: |
@@ -79,7 +79,7 @@ jobs:
     name: Oracle FQDN — check IPs still match policy
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Resolve oracle FQDNs and compare to allowlist
         run: |
@@ -133,10 +133,10 @@ jobs:
       github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Set up kubectl
-        uses: azure/setup-kubectl@v3
+        uses: azure/setup-kubectl@v5
         with:
           version: "v1.29.0"
 
@@ -207,9 +207,9 @@ jobs:
       run:
         working-directory: infrastructure/terraform
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: hashicorp/setup-terraform@v3
+      - uses: hashicorp/setup-terraform@v4
         with:
           terraform_version: "1.9.0"
 

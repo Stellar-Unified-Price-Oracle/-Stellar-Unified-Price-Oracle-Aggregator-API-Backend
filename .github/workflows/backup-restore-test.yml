@@ -11,9 +11,6 @@ on:
     - cron: '0 1 * * 0'
   workflow_dispatch:
 
-env:
-  NODE_VERSION: '20'
-
 jobs:
   restore-test:
     name: Restore integrity test
@@ -35,11 +32,11 @@ jobs:
           --health-retries 5
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
-          node-version: ${{ env.NODE_VERSION }}
+          node-version-file: .nvmrc
           cache: 'npm'
           cache-dependency-path: package-lock.json
 
@@ -171,7 +168,7 @@ jobs:
 
       - name: Upload restore report artifact
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: restore-report
           path: /tmp/restore-report/
@@ -188,23 +185,13 @@ jobs:
     if: always() && github.event_name == 'schedule'
     needs: [restore-test]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
     steps:
-      - uses: actions/github-script@v7
-        env:
-          DRILL_STATUS: ${{ contains(needs.*.result, 'failure') && 'failure' || 'success' }}
+      - uses: actions/checkout@v6
+
+      - uses: ./.github/actions/record-drill-outcome
         with:
-          script: |
-            const status = process.env.DRILL_STATUS;
-            const body = [
-              `Workflow: ${context.workflow}`,
-              `Run: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
-              `Status: ${status}`,
-              'Record the achieved RTO/RPO in docs/operations/DRILL_LOG.md.',
-            ].join('\n');
-            await github.rest.issues.create({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              title: `[drill] backup-restore-test ${new Date().toISOString().slice(0, 10)}: ${status}`,
-              body,
-              labels: ['drill-outcome', 'operations'],
-            });
+          drill: backup-restore-test
+          status: ${{ contains(needs.*.result, 'failure') && 'failure' || 'success' }}

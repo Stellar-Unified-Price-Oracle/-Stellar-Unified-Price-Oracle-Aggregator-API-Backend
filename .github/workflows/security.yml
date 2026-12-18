@@ -27,7 +27,7 @@ jobs:
     name: Audit findings — no open Critical items
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Check audit findings table
         run: node scripts/check-audit-findings.js
 
@@ -36,11 +36,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
-          node-version: '20'
+          node-version-file: .nvmrc
 
       - name: Install dependencies
         run: npm ci --ignore-scripts
@@ -53,7 +53,7 @@ jobs:
 
       - name: Upload fuzz report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: tenant-isolation-fuzz-report
           path: reports/tenant-isolation/
@@ -64,11 +64,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
-          node-version: '20'
+          node-version-file: .nvmrc
 
       - name: Install dependencies
         run: npm ci --ignore-scripts
@@ -78,7 +78,7 @@ jobs:
 
       - name: Upload corpus report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: authorization-corpus-report
           path: reports/authz-corpus/
@@ -91,19 +91,19 @@ jobs:
       matrix:
         language: [javascript-typescript]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@v3
+        uses: github/codeql-action/init@v4
         with:
           languages: ${{ matrix.language }}
           queries: security-and-quality
 
       - name: Autobuild
-        uses: github/codeql-action/autobuild@v3
+        uses: github/codeql-action/autobuild@v4
 
       - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@v3
+        uses: github/codeql-action/analyze@v4
         with:
           category: /language:${{ matrix.language }}
 
@@ -111,11 +111,11 @@ jobs:
     name: SCA — npm audit
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
-          node-version: '20'
+          node-version-file: .nvmrc
 
       - name: Audit aggregator
         working-directory: services/aggregator
@@ -132,11 +132,11 @@ jobs:
     name: Verify lockfiles are committed and in sync
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
-          node-version: '20'
+          node-version-file: .nvmrc
 
       - name: npm ci (fails if package-lock.json is out of sync with package.json)
         run: npm ci --ignore-scripts
@@ -149,7 +149,7 @@ jobs:
     name: SCA — cargo audit
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Install cargo-audit
         run: cargo install cargo-audit --locked
@@ -162,7 +162,7 @@ jobs:
     name: Container scan — aggregator
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Build aggregator image
         run: docker build -t stellar-oracle-aggregator:scan -f services/aggregator/Dockerfile .
@@ -179,7 +179,7 @@ jobs:
 
       - name: Upload aggregator scan results
         if: always()
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: trivy-aggregator.sarif
           category: trivy-aggregator
@@ -188,7 +188,7 @@ jobs:
     name: Container scan — api
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Build API image
         run: docker build -t stellar-oracle-api:scan -f api/Dockerfile .
@@ -205,7 +205,7 @@ jobs:
 
       - name: Upload API scan results
         if: always()
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: trivy-api.sarif
           category: trivy-api
@@ -260,17 +260,16 @@ jobs:
       contents: read
       issues: write
     env:
-      NODE_VERSION: '20.11.1'
       NPM_VERSION: '10.2.4'
       REPRO_BUILD_ENFORCE: ${{ vars.REPRO_BUILD_ENFORCE || 'true' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
-          node-version: ${{ env.NODE_VERSION }}
+          node-version-file: .nvmrc
 
       - name: Pin npm version
         run: npm install -g npm@${{ env.NPM_VERSION }}
@@ -321,7 +320,7 @@ jobs:
 
       - name: Upload mismatch diff
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: repro-build-diff-${{ github.ref_name }}
           path: |
@@ -360,14 +359,14 @@ jobs:
     outputs:
       image_ref: ${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Build image (load into daemon for scanning)
         id: build
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: ./api/Dockerfile
@@ -383,7 +382,7 @@ jobs:
             -o /tmp/image.tar
 
       - name: Upload image artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: docker-image
           path: /tmp/image.tar
@@ -398,10 +397,10 @@ jobs:
       pull-requests: write
       security-events: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Download image artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: docker-image
           path: /tmp
@@ -420,7 +419,7 @@ jobs:
           exit-code: "0"   # don't fail here; fail on the table scan below
 
       - name: Upload SARIF to GitHub Security
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         if: always()
         with:
           sarif_file: trivy-results.sarif
@@ -475,14 +474,14 @@ jobs:
 
       - name: Post PR comment
         if: github.event_name == 'pull_request'
-        uses: marocchino/sticky-pull-request-comment@v2
+        uses: marocchino/sticky-pull-request-comment@v3
         with:
           header: trivy-scan
           message: ${{ steps.comment_body.outputs.body }}
 
       - name: Upload full report as artifact
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: trivy-report
           path: |
