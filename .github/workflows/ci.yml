@@ -76,6 +76,9 @@ jobs:
         # Issue #627. See docs/CI_WORKFLOWS.md.
         run: node scripts/check-workflow-inventory.mjs
 
+      - name: Root docs — only allowlisted documents at the repository root
+        run: node scripts/check-root-docs.mjs
+
       - name: Script tests — catalog signing, secret and workflow guards
         run: node --test scripts/tests/*.test.mjs
 

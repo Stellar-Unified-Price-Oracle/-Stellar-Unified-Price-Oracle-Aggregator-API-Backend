@@ -227,6 +227,12 @@ cd contracts/price-oracle && cargo test
 - `.env`, `node_modules/`, `dist/`, `target/`, `data/`, `logs/`
 - `.terraform/`, `coverage/`, `*.log`
 - `.kiro/`, `.claude/` (AI tool artifacts), and any similar scratch directory
+- `.issue-drafts/` (issue-generation scripts and drafts)
+
+**Root-level docs**: only `README.md`, `AGENTS.md`, `SECURITY.md`, `DEPLOY.md`,
+`CONTRIBUTING.md` and `CHANGELOG.md` may live at the repository root. Put
+everything else under `docs/` (runbooks under `docs/runbooks/`).
+`scripts/check-root-docs.mjs` enforces this in CI.
 
 Note: `.github/workflows/deploy.yml` has **no path filter**, so every push to
 `main` rebuilds and signs both Docker images and auto-deploys to staging when
