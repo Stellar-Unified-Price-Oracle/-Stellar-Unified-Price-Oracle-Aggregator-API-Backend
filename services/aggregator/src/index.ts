@@ -63,6 +63,8 @@ import {
   CellTopologyError,
   type CellTopology,
 } from './infrastructure/cell-topology';
+import { SorobanRpc } from '@stellar/stellar-sdk';
+import { OnchainEventExporter } from './onchain-events/exporter';
 
 // In-process counters surfaced as structured log lines; the API /metrics
 // endpoint (prom-client) collects the canonical Prometheus metrics.
@@ -770,6 +772,23 @@ async function main(): Promise<void> {
     brownoutShedTotal.inc({ feature: 'file_archival' });
   }
 
+  const onchainExporter =
+    config.onchainExporter.enabled && config.soroban.contractId
+      ? new OnchainEventExporter({
+          rpc: new SorobanRpc.Server(config.soroban.rpcUrl, {
+            allowHttp: config.soroban.rpcUrl.startsWith('http://'),
+          }),
+          contractId: config.soroban.contractId,
+          pollIntervalMs: config.onchainExporter.pollIntervalMs,
+          startLedger: config.onchainExporter.startLedger,
+        })
+      : null;
+  if (onchainExporter) {
+    onchainExporter.start();
+  } else {
+    logger.warn('[onchain-exporter] disabled (ONCHAIN_EXPORTER_ENABLED=false or CONTRACT_ID unset)');
+  }
+
   // Issue #579 — one idempotent handler covers SIGTERM and SIGINT.
   const shutdownHooks: ShutdownHooks = {
     flipReadiness: () => {
@@ -783,6 +802,7 @@ async function main(): Promise<void> {
         pollTimeout = null;
       }
       fileArchival.stop();
+      onchainExporter?.stop();
     },
     waitForInFlightCycle: async () => {
       if (!isPolling) return true;

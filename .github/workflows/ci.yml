@@ -75,6 +75,9 @@ jobs:
         # Issue #627. See docs/CI_WORKFLOWS.md.
         run: node scripts/check-workflow-inventory.mjs
 
+      - name: Prometheus rules — every referenced metric has an exporter
+        run: node scripts/check-prometheus-rule-metrics.mjs
+
       - name: Node version — workflows and images follow .nvmrc
         run: node scripts/check-node-version.mjs
 

@@ -3,6 +3,7 @@ import { FreshnessPolicy, freshnessPolicySchema, freshnessBudget, isFresh, reali
 import { NormalizedPrice, AggregatedPrice, DegradationLevel } from '../infrastructure/types';
 import { config } from '../infrastructure/config';
 import { logger } from '../observability/logger';
+import { anomaliesDetectedTotal } from '../observability/metrics';
 import { CircuitBreaker, CircuitBreakerConfig } from './circuit-breaker';
 import { anomalyDetector } from './anomaly-detector';
 import { medianOnCommonScale, isAgeVerified, toScale } from './median';
@@ -104,6 +105,7 @@ export class PriceAggregator {
 
     const medianFloat = parseFloat(median.toString()) / Math.pow(10, decimals);
     const anomaly = anomalyDetector.detect(normalized, medianFloat) ?? undefined;
+    if (anomaly) anomaliesDetectedTotal.inc({ asset: normalized });
 
     const result: AggregatedPrice = {
       asset: normalized,

@@ -485,6 +485,79 @@ export const providerDriftReportingLagChangeSeconds = new client.Gauge({
   registers: [register],
 });
 
+export const anomaliesDetectedTotal = new client.Counter({
+  name: 'oracle_anomalies_detected_total',
+  help: 'Aggregated prices the anomaly detector flagged, per asset',
+  labelNames: ['asset'],
+  registers: [register],
+});
+
+export const sourceCircuitBreakerOpen = new client.Gauge({
+  name: 'oracle_source_circuit_breaker_open',
+  help: '1 while the per-source circuit breaker is OPEN, 0 when CLOSED or HALF_OPEN',
+  labelNames: ['source'],
+  registers: [register],
+});
+
+export const onchainPriceSubmissionsTotal = new client.Counter({
+  name: 'onchain_price_submissions_total',
+  help: 'price_submitted and batch_entry_applied events emitted by the oracle contract',
+  labelNames: ['asset'],
+  registers: [register],
+});
+
+export const onchainLastSubmissionLedger = new client.Gauge({
+  name: 'onchain_last_submission_ledger',
+  help: 'Ledger of the latest on-chain price submission event per asset',
+  labelNames: ['asset'],
+  registers: [register],
+});
+
+export const onchainGovernanceEventsTotal = new client.Counter({
+  name: 'onchain_governance_events_total',
+  help: 'Governance, admin and configuration events emitted by the oracle contract',
+  labelNames: ['kind'],
+  registers: [register],
+});
+
+export const onchainUpgradeEventsTotal = new client.Counter({
+  name: 'onchain_upgrade_events_total',
+  help: 'Contract WASM upgrades and proxy implementation changes emitted by the oracle contract',
+  labelNames: ['kind', 'from_hash', 'to_hash'],
+  registers: [register],
+});
+
+export const onchainEventsProcessedTotal = new client.Counter({
+  name: 'onchain_events_processed_total',
+  help: 'Contract events processed by the on-chain event exporter',
+  labelNames: ['event_type'],
+  registers: [register],
+});
+
+export const onchainEventDecodeFailuresTotal = new client.Counter({
+  name: 'onchain_event_decode_failures_total',
+  help: 'Contract events the on-chain event exporter could not decode',
+  registers: [register],
+});
+
+export const onchainExporterLedgerLag = new client.Gauge({
+  name: 'onchain_exporter_ledger_lag',
+  help: 'Ledgers between the RPC latest ledger and the last ledger the exporter fully processed',
+  registers: [register],
+});
+
+export const onchainExporterLastSuccessTimestamp = new client.Gauge({
+  name: 'onchain_exporter_last_success_timestamp',
+  help: 'Unix time (seconds) of the last successful getEvents poll',
+  registers: [register],
+});
+
+export const onchainExporterPollErrorsTotal = new client.Counter({
+  name: 'onchain_exporter_poll_errors_total',
+  help: 'getEvents polls that failed',
+  registers: [register],
+});
+
 export { register };
 
 
