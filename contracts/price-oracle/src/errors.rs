@@ -67,4 +67,14 @@ pub enum OracleError {
     EvidenceMissing = 48,
     // Issue #726 — stable contract read snapshot
     SnapshotUnavailable = 49,
+    // Issue #567 — Merkle leaf index outside the committed batch size.
+    // (Referenced by merkle::verify_proof; appended, never renumbered.)
+    BatchIndexOutOfRange = 50,
+    // Issue #1067 — submission timestamp older than the stored latest price.
+    StaleTimestamp = 51,
+    // Issue #1067 — submission timestamp too far ahead of the ledger clock.
+    TimestampTooFarInFuture = 52,
+    // Issue #568 — asset/source string longer than the hashing cap.
+    // (Referenced by merkle::string_to_bytes; appended, never renumbered.)
+    AssetNameTooLong = 53,
 }

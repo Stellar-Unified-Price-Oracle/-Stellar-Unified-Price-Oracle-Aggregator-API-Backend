@@ -5,7 +5,10 @@ mod tests_timestamp_monotonicity {
 
     use crate::contract::PriceOracleContract;
     use crate::contract::PriceOracleContractClient;
-    use crate::types::AssetPrice;
+    use crate::errors::OracleError;
+    use crate::merkle::hash_leaf;
+    use crate::types::{AssetPrice, BatchPriceEntry, MerkleProof};
+    use crate::utils::MAX_TIMESTAMP_FUTURE_SKEW_SECS;
 
     fn setup() -> (Env, PriceOracleContractClient<'static>, Address, Address) {
         let env = Env::default();
@@ -39,12 +42,12 @@ mod tests_timestamp_monotonicity {
             &7u32,
             &(base_time - 500),
         );
-        // Should reject backdated submission
-        assert!(result.is_err() || {
-            // If accepted, verify it didn't overwrite
-            let price: AssetPrice = client.get_price(&asset).expect("price should exist");
-            price.timestamp == base_time
-        });
+        // Issue #1067: backdated submissions are rejected outright and the
+        // fresher stored price is untouched.
+        assert_eq!(result, Err(Ok(OracleError::StaleTimestamp)));
+        let price: AssetPrice = client.get_price(&asset).expect("price should exist");
+        assert_eq!(price.timestamp, base_time);
+        assert_eq!(price.price, 100_000_000);
     }
 
     #[test]
@@ -125,7 +128,9 @@ mod tests_timestamp_monotonicity {
 
         client.submit_price(&oracle, &asset, &100_000_000i128, &7u32, &base_time);
 
-        // Attempt submission far in future (garbage or malicious clock)
+        // Attempt submission far in future (garbage or malicious clock).
+        // The ledger clock is 0 in this fixture, so this is also beyond
+        // MAX_TIMESTAMP_FUTURE_SKEW_SECS ahead of the ledger.
         let result = client.try_submit_price(
             &oracle,
             &asset,
@@ -133,9 +138,9 @@ mod tests_timestamp_monotonicity {
             &7u32,
             &(base_time + max_future_skew + 1000),
         );
-        // Should reject or accept depending on implementation,
-        // but if accepted, the behavior should be documented
-        let _ = result;
+        assert_eq!(result, Err(Ok(OracleError::TimestampTooFarInFuture)));
+        let price: AssetPrice = client.get_price(&asset).expect("price should exist");
+        assert_eq!(price.timestamp, base_time);
     }
 
     #[test]
@@ -166,5 +171,78 @@ mod tests_timestamp_monotonicity {
             let tail_entry = last_three.get(i).expect("should exist");
             assert_eq!(all_entry.timestamp, tail_entry.timestamp);
         }
+    }
+
+    #[test]
+    fn test_reject_timestamp_beyond_future_skew_from_ledger() {
+        let (env, client, _admin, oracle) = setup();
+        let asset = String::from_str(&env, "XLM");
+        // Ledger timestamp is 0 in the fixture; one second past the skew
+        // bound must be rejected and store nothing.
+        let result = client.try_submit_price(
+            &oracle,
+            &asset,
+            &100_000_000i128,
+            &7u32,
+            &(MAX_TIMESTAMP_FUTURE_SKEW_SECS + 1),
+        );
+        assert_eq!(result, Err(Ok(OracleError::TimestampTooFarInFuture)));
+        assert!(client.get_price(&asset).is_none());
+    }
+
+    /// Issue #1067 acceptance: a stale entry applied from an older retained
+    /// batch root is rejected with no storage change (price, history, and
+    /// the applied-leaf marker all untouched).
+    #[test]
+    fn test_batch_stale_entry_rejected_without_storage_change() {
+        let (env, client, _admin, oracle) = setup();
+        let asset = String::from_str(&env, "XLM");
+
+        // Fresher price lands first through the direct path.
+        client.submit_price(&oracle, &asset, &100_000_000i128, &7u32, &2000u64);
+        let history_before = client.get_price_history(&asset, &10u32).len();
+
+        // A batch committed earlier carries an entry timestamped before it.
+        let stale_entry = BatchPriceEntry {
+            asset: asset.clone(),
+            price: 90_000_000,
+            decimals: 7,
+            timestamp: 1000,
+            source: oracle.clone(),
+        };
+        let root = hash_leaf(&env, &stale_entry);
+        let nonce = client.get_batch_nonce();
+        client.submit_batch(&oracle, &nonce, &root, &1u32);
+        let proof = MerkleProof {
+            leaf_index: 0,
+            siblings: soroban_sdk::Vec::new(&env),
+        };
+
+        let result = client.try_apply_batch_entry(&nonce, &stale_entry, &proof);
+        assert_eq!(result, Err(Ok(OracleError::StaleTimestamp)));
+
+        // No storage change: latest price and history are as before, and a
+        // retry fails the same way (the leaf was not marked applied).
+        let price: AssetPrice = client.get_price(&asset).expect("price should exist");
+        assert_eq!(price.price, 100_000_000);
+        assert_eq!(price.timestamp, 2000);
+        assert_eq!(client.get_price_history(&asset, &10u32).len(), history_before);
+        let retry = client.try_apply_batch_entry(&nonce, &stale_entry, &proof);
+        assert_eq!(retry, Err(Ok(OracleError::StaleTimestamp)));
+
+        // A fresh batch entry still applies cleanly afterwards.
+        let fresh_entry = BatchPriceEntry {
+            asset: asset.clone(),
+            price: 101_000_000,
+            decimals: 7,
+            timestamp: 2001,
+            source: oracle.clone(),
+        };
+        let fresh_root = hash_leaf(&env, &fresh_entry);
+        let fresh_nonce = client.get_batch_nonce();
+        client.submit_batch(&oracle, &fresh_nonce, &fresh_root, &1u32);
+        let applied = client.apply_batch_entry(&fresh_nonce, &fresh_entry, &proof);
+        assert_eq!(applied.price, 101_000_000);
+        assert_eq!(applied.timestamp, 2001);
     }
 }
