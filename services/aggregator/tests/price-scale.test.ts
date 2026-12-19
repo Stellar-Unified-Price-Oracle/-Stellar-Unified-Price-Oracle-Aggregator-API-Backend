@@ -96,7 +96,7 @@ describe('median across mixed decimal scales', () => {
 });
 
 describe('PriceAggregator with mixed-decimal sources', () => {
-  it('reports the price and decimals it actually computed on', () => {
+  it('reports the price at the canonical output scale (#1086)', () => {
     const aggregator = new PriceAggregator();
 
     aggregator.updateSourcePrice(
@@ -106,8 +106,11 @@ describe('PriceAggregator with mixed-decimal sources', () => {
 
     const result = aggregator.getLatestForAsset('XLM')!;
 
-    expect(result.decimals).toBe(9);
-    // 120_000_000 / 10^9 — one $0.12, not the 0.66 the old code produced.
+    // Canonical 8 dp, not the max contributor scale (9): the scale must not
+    // move when the 9-dp source drops out of a later round.
+    expect(result.decimals).toBe(8);
+    expect(result.price).toBe('12000000');
+    // 12_000_000 / 10^8 — one $0.12, not the 0.66 the old code produced.
     expect(parseFloat(result.price) / Math.pow(10, result.decimals)).toBeCloseTo(0.12, 8);
   });
 

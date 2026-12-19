@@ -5,7 +5,7 @@ import { config } from '../infrastructure/config';
 import { logger } from '../observability/logger';
 import { CircuitBreaker, CircuitBreakerConfig } from './circuit-breaker';
 import { anomalyDetector } from './anomaly-detector';
-import { medianOnCommonScale, isAgeVerified, toScale } from './median';
+import { medianOnCommonScale, isAgeVerified, toScale, CANONICAL_OUTPUT_DECIMALS } from './median';
 
 export interface AggregationEvidence {
   version: '1';
@@ -28,7 +28,24 @@ export class PriceAggregator {
   private previous = new Map<string, { price: string; timestamp: number; volatilityBps: number }>();
   private freshnessPolicy?: FreshnessPolicy;
 
-  constructor(cbConfig?: CircuitBreakerConfig, freshnessPolicy?: FreshnessPolicy) {
+  private outputDecimalsByAsset: Record<string, number>;
+
+  constructor(
+    cbConfig?: CircuitBreakerConfig,
+    freshnessPolicy?: FreshnessPolicy,
+    // Issue #1086: per-feed canonical output scale from the feed catalog.
+    // Assets not listed publish at CANONICAL_OUTPUT_DECIMALS. The scale must
+    // only change through a governed catalog migration, because the
+    // contract rejects submissions whose decimals differ from the stored
+    // price.
+    outputDecimalsByAsset: Record<string, number> = {},
+  ) {
+    this.outputDecimalsByAsset = Object.fromEntries(
+      Object.entries(outputDecimalsByAsset).map(([asset, decimals]) => [
+        asset.toUpperCase(),
+        decimals,
+      ]),
+    );
     this.freshnessPolicy = freshnessPolicy !== undefined ? freshnessPolicySchema.parse(freshnessPolicy) : undefined;
     const circuitBreakerConfig: CircuitBreakerConfig = {
       deviationThreshold: 20, // 20% deviation threshold
@@ -96,7 +113,9 @@ export class PriceAggregator {
     };
     if (pricesToUse.length === 0) { capture(null); return null; }
 
-    const { value: median, decimals } = medianOnCommonScale(pricesToUse);
+    const outputDecimals =
+      this.outputDecimalsByAsset[normalized] ?? CANONICAL_OUTPUT_DECIMALS;
+    const { value: median, decimals } = medianOnCommonScale(pricesToUse, outputDecimals);
     const sources = Array.from(new Set(pricesToUse.map((p) => p.source)));
     const confidence = pricesToUse.length / Math.max(totalSources, 1);
 
@@ -108,9 +127,8 @@ export class PriceAggregator {
     const result: AggregatedPrice = {
       asset: normalized,
       price: median.toString(),
-      // The median is computed on a common scale, so it must be reported with
-      // the scale it was computed on — not with the first source's decimals,
-      // which only matched by coincidence when every source agreed.
+      // Issue #1086: canonical feed scale, constant across rounds whatever
+      // the contributor set — never derived from the surviving sources.
       decimals,
       sources,
       timestamp: Math.floor(nowMs / 1000),

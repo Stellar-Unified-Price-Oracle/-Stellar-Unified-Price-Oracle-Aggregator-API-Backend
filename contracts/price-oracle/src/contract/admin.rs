@@ -415,3 +415,29 @@ pub(crate) fn unpause_write_path(
     .publish(env);
     Ok(())
 }
+
+// ── Issue #1084 — registered-feed catalog ────────────────────────────────────
+
+pub(crate) fn register_feed(
+    env: &Env,
+    admin: &Address,
+    asset: &String,
+    active: bool,
+) -> Result<(), OracleError> {
+    admin.require_auth();
+    storage::verify_admin(env, admin)?;
+    crate::merkle::validate_string_len(asset)?;
+    storage::set_feed_registered(env, asset, active);
+    Ok(())
+}
+
+pub(crate) fn set_feed_registry_enforced(
+    env: &Env,
+    admin: &Address,
+    enforced: bool,
+) -> Result<(), OracleError> {
+    admin.require_auth();
+    storage::verify_admin(env, admin)?;
+    storage::set_feed_registry_enforced(env, enforced);
+    Ok(())
+}
