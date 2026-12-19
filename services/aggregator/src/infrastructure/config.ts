@@ -131,6 +131,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     port: parsed.PORT,
     pollingIntervalMs: parsed.POLLING_INTERVAL_MS,
     stalenessThresholdMs: parsed.STALENESS_THRESHOLD_MS,
+    aggregation: {
+      minSources: parsed.AGGREGATION_MIN_SOURCES,
+      maxDispersionBps: parsed.AGGREGATION_MAX_DISPERSION_BPS,
+      feedPolicies: Object.fromEntries(
+        Object.entries(parsed.AGGREGATION_FEED_POLICY_JSON).map(([asset, policy]) => [asset.toUpperCase(), policy]),
+      ),
+    },
 
     soroban: {
       rpcUrl: parsed.SOROBAN_RPC_URL,

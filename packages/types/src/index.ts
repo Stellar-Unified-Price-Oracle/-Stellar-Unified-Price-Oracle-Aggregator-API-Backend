@@ -55,10 +55,36 @@ export interface AggregatedPrice {
   price: string;
   decimals: number;
   sources: OracleSourceName[];
+  /**
+   * Observation time of the aggregate (Unix seconds): the median
+   * contributor's provider observation time. Never the wall-clock time at
+   * which aggregation ran — that is `computedAt`. When a contributor did
+   * not report an observation time this falls back to the median
+   * contributor timestamp and `ageVerified` is false.
+   */
   timestamp: number;
+  /** Median contributor provider observation time, or null when unverified. */
+  observedAt?: number | null;
+  /** Wall-clock time (Unix seconds) at which the aggregate was computed. */
+  computedAt?: number;
   confidence: number;
   degradationLevel: DegradationLevel;
   stale: boolean;
+  /** Whether the contributing sources met the feed's minimum quorum. */
+  quorumMet?: boolean;
+  quorum?: { available: number; contributing: number; minimum: number; met: boolean };
+  /**
+   * Whether this aggregate may be published on-chain. False for
+   * below-quorum, stale, or otherwise blocked rounds, which may still be
+   * served by the API with their flags set.
+   */
+  publishable?: boolean;
+  /** Machine-readable reasons publication is blocked; empty when publishable. */
+  publicationBlockers?: string[];
+  /** Degraded-mode fallback that produced this aggregate, if any. */
+  fallback?: 'none' | 'stale' | 'suspicious';
+  /** Contributor spread around the median, in basis points. */
+  dispersionBps?: number | null;
   /**
    * True only when every contributing source reported its own observation
    * time, so this price's age was independently verifiable. False means
@@ -102,6 +128,11 @@ export interface ApiPrice {
   confidence?: number;
   degradationLevel?: DegradationLevel;
   stale?: boolean;
+  observedAt?: number | null;
+  computedAt?: number;
+  ageVerified?: boolean;
+  quorumMet?: boolean;
+  publishable?: boolean;
   anomaly?: AnomalyScore;
 }
 

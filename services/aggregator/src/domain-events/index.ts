@@ -17,7 +17,8 @@ export type DomainEvent =
   | SlaBreachEvent
   | ContractEventDecodedEvent
   | ContractEventDecodeFailedEvent
-  | ProviderDriftDetectedEvent;
+  | ProviderDriftDetectedEvent
+  | AggregationBlockedEvent;
 
 export interface PriceFetchedEvent {
   type: 'price_fetched';
@@ -58,6 +59,22 @@ export interface SourceDegradedEvent {
 export interface ProviderDriftDetectedEvent {
   type: 'provider_drift_detected';
   payload: DriftComparison;
+  timestamp: number;
+}
+
+/**
+ * Issues #1087-#1090 — an aggregation round was blocked from on-chain
+ * publication (quorum, dispersion, staleness, or all-suspicious fallback).
+ */
+export interface AggregationBlockedEvent {
+  type: 'quorum_not_met' | 'dispersion_exceeded' | 'stale_round' | 'suspicious_fallback';
+  payload: {
+    asset: string;
+    contributing: number;
+    minimum: number;
+    dispersionBps: number | null;
+    reason: string;
+  };
   timestamp: number;
 }
 

@@ -34,6 +34,8 @@ import {
   regionPeersReporting,
   brownoutTierGauge,
   brownoutShedTotal,
+  aggregationRoundsBlockedTotal,
+  aggregationSuspiciousFallbackTotal,
 } from './observability/metrics';
 import { DatabaseClient } from './persistence/database';
 import { BaseSource } from './oracle-sources/base';
@@ -121,7 +123,21 @@ try {
 }
 
 const aggregator = new PriceAggregator(undefined, process.env.VOLATILITY_FRESHNESS_POLICY
-  ? JSON.parse(process.env.VOLATILITY_FRESHNESS_POLICY) : undefined);
+  ? JSON.parse(process.env.VOLATILITY_FRESHNESS_POLICY) : undefined, {
+  ...config.aggregation,
+  // Issues #1087-#1090 — blocked rounds emit an event and a metric; the
+  // all-suspicious fallback additionally feeds its alert rule.
+  onEvent: (event) => {
+    aggregationRoundsBlockedTotal.inc({ asset: event.asset, reason: event.type });
+    if (event.type === 'suspicious_fallback') {
+      aggregationSuspiciousFallbackTotal.inc({ asset: event.asset });
+    }
+    eventBus.publish({ type: event.type, payload: {
+      asset: event.asset, contributing: event.contributing, minimum: event.minimum,
+      dispersionBps: event.dispersionBps, reason: event.reason,
+    }, timestamp: Date.now() });
+  },
+});
 const fileArchival = new FileArchivalService();
 const regionReplicator = new RegionPriceReplicator();
 const regionQuarantine = new RegionQuarantineManager();

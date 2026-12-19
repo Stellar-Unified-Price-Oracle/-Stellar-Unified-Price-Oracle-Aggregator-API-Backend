@@ -213,6 +213,15 @@ const envShape = {
     PORT: intVar(4000, 1, 65535),
     POLLING_INTERVAL_MS: intVar(30000, 100, 3_600_000),
     STALENESS_THRESHOLD_MS: intVar(120000, 1, 86_400_000),
+    // Issues #1087/#1089 — aggregation quorum/dispersion policy. The
+    // per-feed JSON mirrors the API feed catalog quorum
+    // ({"XLM":{"minSources":3,"maxDispersionBps":500}}).
+    AGGREGATION_MIN_SOURCES: intVar(2, 2, 64),
+    AGGREGATION_MAX_DISPERSION_BPS: intVar(2000, 1, 100000),
+    AGGREGATION_FEED_POLICY_JSON: jsonRecordVar(z.record(z.object({
+      minSources: z.number().int().min(2).max(64).optional(),
+      maxDispersionBps: z.number().positive().max(100000).optional(),
+    })), {}),
 
     SOROBAN_RPC_URL: urlVar('https://soroban-testnet.stellar.org'),
     CONTRACT_ID: z.string().default(''),

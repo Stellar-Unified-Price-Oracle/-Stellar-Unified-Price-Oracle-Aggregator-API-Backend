@@ -83,7 +83,7 @@ describe('bounded freshness and evidence', () => {
     const result = aggregator.getLatestForAsset('btc');
     const bundle = aggregator.getEvidence('BTC')!;
     expect(bundle.result).toEqual(result);
-    expect(bundle.quorum).toEqual({ available: 3, contributing: 2, minimum: 1, met: true });
+    expect(bundle.quorum).toEqual({ available: 3, contributing: 2, minimum: 2, met: true });
     expect(bundle.observations[0].normalizedPrice).toBe('1000000');
     expect(bundle.observations[2]).toMatchObject({ included: false, reasons: ['outside-freshness-policy'] });
     expect(JSON.stringify(bundle)).not.toContain('private');
@@ -92,8 +92,16 @@ describe('bounded freshness and evidence', () => {
     bundle.observations.length = 0;
     expect(aggregator.getEvidence('BTC')!.observations).toHaveLength(3);
     vi.setSystemTime(160000);
-    expect(aggregator.getLatestForAsset('BTC')).toBeNull();
-    expect(aggregator.getEvidence('BTC')).toMatchObject({ result: null, quorum: { contributing: 0, met: false } });
+    // #1088: one freshness path in both modes — the all-stale round is
+    // served explicitly stale with its true observation time and is
+    // blocked from on-chain publication, instead of returning null here
+    // while legacy mode served it stamped with the wall clock.
+    const staleResult = aggregator.getLatestForAsset('BTC')!;
+    expect(staleResult.stale).toBe(true);
+    expect(staleResult.publishable).toBe(false);
+    expect(staleResult.timestamp).toBe(100);
+    expect(aggregator.getEvidence('BTC')).toMatchObject(
+      { fallback: 'stale', decision: { publishable: false }, quorum: { contributing: 2, met: true } });
   });
   it('excludes suspicious sources using breaker keys and rejects suspicious-only bounded decisions', () => {
     vi.useFakeTimers(); vi.setSystemTime(100000);
@@ -124,7 +132,7 @@ describe('bounded freshness and evidence', () => {
     aggregator.getLatestForAsset('BTC');
     expect(aggregator.getEvidence('BTC')!.policy.budgetMs).toBe(budget);
   });
-  it('records legacy stale fallback and never fabricates a bundle for unknown assets', () => {
+  it('records stale fallback and never fabricates a bundle for unknown assets', () => {
     vi.useFakeTimers(); vi.setSystemTime(100000000);
     const aggregator = new PriceAggregator();
     expect(aggregator.getEvidence('unknown')).toBeNull();

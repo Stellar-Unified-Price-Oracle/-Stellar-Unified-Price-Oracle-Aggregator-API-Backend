@@ -494,3 +494,19 @@ export const oracleProviderFailuresTotal = new client.Counter({
   labelNames: ['source', 'category'],
   registers: [register],
 });
+
+// Issues #1087-#1090 — aggregation round decisions that block on-chain
+// publication (quorum, dispersion, staleness, all-suspicious fallback).
+export const aggregationRoundsBlockedTotal = new client.Counter({
+  name: 'aggregation_rounds_blocked_total',
+  help: 'Aggregation rounds blocked from on-chain publication, by asset and reason',
+  labelNames: ['asset', 'reason'],
+  registers: [register],
+});
+
+export const aggregationSuspiciousFallbackTotal = new client.Counter({
+  name: 'aggregation_suspicious_fallback_total',
+  help: 'Aggregation rounds where every fresh source was suspicious and no aggregate was produced',
+  labelNames: ['asset'],
+  registers: [register],
+});
