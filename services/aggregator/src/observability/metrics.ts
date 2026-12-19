@@ -494,3 +494,29 @@ export const oracleProviderFailuresTotal = new client.Counter({
   labelNames: ['source', 'category'],
   registers: [register],
 });
+
+// Issue #1063 — series the checked-in Grafana dashboards query. These were
+// referenced by monitoring/grafana-dashboard.json and
+// monitoring/contract-oncall-dashboard.json but defined nowhere, so every
+// panel on those dashboards showed "No data".
+export const oraclePriceUsd = new client.Gauge({
+  name: 'oracle_price_usd',
+  help: 'Latest aggregated price per asset, in USD',
+  labelNames: ['asset'],
+  registers: [register],
+});
+
+export const oracleCircuitBreakerState = new client.Gauge({
+  name: 'oracle_circuit_breaker_state',
+  help: 'Per-source circuit breaker state: 0=CLOSED, 1=HALF_OPEN, 2=OPEN',
+  labelNames: ['source'],
+  registers: [register],
+});
+
+export const contractSubmissionLatencySeconds = new client.Histogram({
+  name: 'contract_submission_latency_seconds',
+  help: 'Time from building a contract submission to its terminal on-chain outcome, in seconds',
+  labelNames: ['function', 'asset', 'outcome'],
+  buckets: [0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60],
+  registers: [register],
+});

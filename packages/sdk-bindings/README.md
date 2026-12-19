@@ -4,12 +4,12 @@ Owner: Developer ecosystem and integration.
 
 ## Typed feed metadata bindings
 
-`schema/feed-metadata.schema.json` is the canonical feed metadata schema. `src/generated/feedMetadata.ts` is generated from it (types, field lists, and an `isFeedMetadata` runtime guard). Output is deterministic: no timestamps, and a schema hash is embedded.
+`schema/feed-metadata.schema.json` (v1) and `schema/feed-metadata.v2.schema.json` (v2) are the canonical feed metadata schemas. `src/generated/feedMetadata.ts` and `src/generated/feedMetadataV2.ts` are generated from them (types, field lists, and `isFeedMetadata` / `isFeedMetadataV2` runtime guards). Output is deterministic: no timestamps, and a schema hash is embedded. The package builds to `dist/` (`main: ./dist/index.js`, `types: ./dist/index.d.ts`) so compiled consumers can `require`/`import` it; `npm run build:packages` builds it with the other workspace packages and `npm run test:packages` runs its tests in CI.
 
 ```
 node scripts/generate-feed-metadata-bindings.mjs          # regenerate
 node scripts/generate-feed-metadata-bindings.mjs --check  # CI: fail on drift
-node --test packages/sdk-bindings/tests
+npm run test:packages   # builds dist, then runs this package's tests
 ```
 
 ### Compatibility rules
@@ -20,7 +20,7 @@ node --test packages/sdk-bindings/tests
 ### Operations
 - Monitoring: run the `--check` command in CI on any change touching the schema or the generated file.
 - Rollout: change schema, regenerate, commit both together.
-- Rollback: revert both files; no runtime service depends on the bindings.
+- Rollback: revert schema and generated files together; no runtime service depends on the bindings yet, so consumers upgrade by importing the built package.
 
 ## Checkpoint recovery
 See `src/checkpoint.ts` (added separately, documented in `CHECKPOINT.md`).

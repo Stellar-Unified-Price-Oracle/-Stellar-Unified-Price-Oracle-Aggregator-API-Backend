@@ -1,18 +1,19 @@
-// Run: node --test --experimental-strip-types packages/sdk-bindings/tests/checkpoint.test.ts
+// Checkpoint resumer tests, run against the built dist output so the suite
+// works on the Node version CI pins (no type stripping required).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CheckpointResumer, MemoryCheckpointStore, type StreamMessage, type GapEvent } from '../src/checkpoint.ts';
+import { CheckpointResumer, MemoryCheckpointStore } from '../dist/checkpoint.js';
 
-async function* gen(seqs: number[], failAfter = false): AsyncIterable<StreamMessage<number>> {
+async function* gen(seqs, failAfter = false) {
   for (const s of seqs) yield { seq: s, data: s };
   if (failAfter) throw new Error('drop');
 }
 
 test('reconnects from checkpoint and drops duplicates', async () => {
   const store = new MemoryCheckpointStore();
-  const got: number[] = [];
-  const calls: number[] = [];
-  const r = new CheckpointResumer<number>({
+  const got = [];
+  const calls = [];
+  const r = new CheckpointResumer({
     streamId: 's', store, sleep: async () => {},
     connect: (from) => { calls.push(from); return calls.length === 1 ? gen([1, 2, 3], true) : gen([2, 3, 4, 5]); },
     onMessage: (m) => { got.push(m.seq); },
@@ -25,8 +26,8 @@ test('reconnects from checkpoint and drops duplicates', async () => {
 });
 
 test('reports gaps and flags replay truncation', async () => {
-  const gaps: GapEvent[] = [];
-  const r = new CheckpointResumer<number>({
+  const gaps = [];
+  const r = new CheckpointResumer({
     streamId: 's', store: new MemoryCheckpointStore(), maxReplay: 5,
     connect: () => gen([1, 2, 20]),
     onMessage: () => {}, onGap: (g) => gaps.push(g),
@@ -38,7 +39,7 @@ test('reports gaps and flags replay truncation', async () => {
 });
 
 test('gives up after maxRetries', async () => {
-  const r = new CheckpointResumer<number>({
+  const r = new CheckpointResumer({
     streamId: 's', store: new MemoryCheckpointStore(), maxRetries: 2, sleep: async () => {},
     connect: () => gen([], true), onMessage: () => {},
   });

@@ -140,7 +140,7 @@ spec:
       rules:
         - alert: PriceFeedStale
           expr: |
-            time() - oracle_last_price_update_timestamp_seconds > 120
+            time() - last_price_timestamp_seconds > 120
           for: 2m
           labels:
             severity: warning
@@ -152,7 +152,7 @@ spec:
 
         - alert: PriceDeviation
           expr: |
-            rate(stellar_oracle_anomalies_detected_total[5m]) > 0
+            rate(circuit_breaker_triggered_total[5m]) > 0
           for: 5m
           labels:
             severity: warning
@@ -164,7 +164,7 @@ spec:
 
         - alert: CircuitBreakerOpen
           expr: |
-            circuit_breaker_state{state="open"} == 1
+            oracle_circuit_breaker_state == 2
           for: 30s
           labels:
             severity: critical

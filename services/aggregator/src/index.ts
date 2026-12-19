@@ -34,6 +34,8 @@ import {
   regionPeersReporting,
   brownoutTierGauge,
   brownoutShedTotal,
+  oraclePriceUsd,
+  oracleCircuitBreakerState,
 } from './observability/metrics';
 import { DatabaseClient } from './persistence/database';
 import { BaseSource } from './oracle-sources/base';
@@ -272,6 +274,14 @@ async function poll(): Promise<AggregatedPrice[]> {
   }
   pipelineStageLatencyMs.observe({ stage: 'aggregation', status: 'ok' }, performance.now() - aggregationStarted);
 
+  // Dashboard series (issue #1063): per-source circuit breaker state.
+  for (const [source, status] of Object.entries(sourceCircuitBreaker.getAllStatuses())) {
+    oracleCircuitBreakerState.set(
+      { source },
+      status.state === 'OPEN' ? 2 : status.state === 'HALF_OPEN' ? 1 : 0,
+    );
+  }
+
   const replicationStarted = performance.now();
   regionReplicator.mergeLocalPrices(aggregated);
   pipelineStageLatencyMs.observe({ stage: 'replication', status: 'ok' }, performance.now() - replicationStarted);
@@ -286,6 +296,7 @@ async function poll(): Promise<AggregatedPrice[]> {
     });
 
     const usdPrice = BigInt(ap.price) / (10n ** BigInt(ap.decimals));
+    oraclePriceUsd.set({ asset: ap.asset }, Number(ap.price) / 10 ** ap.decimals);
     const healthStatuses = sources.map((s) => ({
       name: s.name,
       healthy: s.health.healthy,
