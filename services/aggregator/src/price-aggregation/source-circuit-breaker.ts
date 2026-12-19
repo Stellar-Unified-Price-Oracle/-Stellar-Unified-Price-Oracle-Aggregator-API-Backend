@@ -201,6 +201,20 @@ export class SourceCircuitBreaker {
     };
   }
 
+  /** Breaker key for asset-level failures (#1098): one bad asset must not block the source. */
+  static assetKey(source: string, asset: string): string { return `${source}:${asset.toUpperCase()}`; }
+  isAllowedFor(source: string, asset?: string): boolean {
+    return this.isAllowed(source) && (asset === undefined || this.isAllowed(SourceCircuitBreaker.assetKey(source, asset)));
+  }
+  recordSuccessFor(source: string, asset?: string): void {
+    this.recordSuccess(source);
+    if (asset !== undefined) this.recordSuccess(SourceCircuitBreaker.assetKey(source, asset));
+  }
+  /** scope 'asset' keys by (source, asset); 'source' is for transport-level failures. */
+  recordFailureFor(source: string, asset: string, scope: 'asset' | 'source'): void {
+    this.recordFailure(scope === 'asset' ? SourceCircuitBreaker.assetKey(source, asset) : source);
+  }
+
   recordSuccess(source: string): void {
     const s = this.getOrCreate(source);
     if (s.state === 'HALF_OPEN') {

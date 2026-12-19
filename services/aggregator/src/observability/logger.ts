@@ -10,9 +10,19 @@ const correlationFormat = winston.format((info) => {
   return info;
 });
 
+const SENSITIVE_KEYS = new Set(['api_key', 'apikey', 'token', 'key', 'authorization', 'secret', 'password']);
+export function redactForLog(key: string, value: unknown): unknown {
+  if (SENSITIVE_KEYS.has(key.toLowerCase())) return '[REDACTED]';
+  if (typeof value === 'string') {
+    return value.replace(/([?&](?:api_key|apikey|token|key|secret|password)=)[^&#\s]*/gi, '$1[REDACTED]');
+  }
+  return value;
+}
+
 function safeStringify(obj: unknown): string {
   const seen = new WeakSet();
-  return JSON.stringify(obj, (_key, value) => {
+  return JSON.stringify(obj, (key, value) => {
+    value = redactForLog(key, value);
     if (value instanceof Error) {
       return { message: value.message, stack: value.stack?.split('\n').slice(0, 3).join(' ') };
     }
@@ -51,7 +61,8 @@ export const logger = winston.createLogger({
   format: winston.format.combine(
     correlationFormat(),
     winston.format.timestamp(),
-    winston.format.json({ replacer: (_key, value) => {
+    winston.format.json({ replacer: (key, value) => {
+      value = redactForLog(key, value);
       if (value instanceof Error) {
         return { message: value.message, stack: value.stack?.split('\n').slice(0, 3).join(' ') };
       }

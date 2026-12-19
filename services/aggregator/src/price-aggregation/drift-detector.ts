@@ -49,7 +49,7 @@ export class DriftDetector {
    * Returns drift comparisons for all sources that have baselines.
    */
   detectDrift(asset: string, currentPrices: NormalizedPrice[]): DriftDetectionResult {
-    const baselines = driftBaselineStore.getBaselines(asset, 'chainlink')
+    const baselines = driftBaselineStore.getBaselines(asset, 'cryptocompare')
       .concat(driftBaselineStore.getBaselines(asset, 'redstone'))
       .concat(driftBaselineStore.getBaselines(asset, 'band'))
       .concat(driftBaselineStore.getBaselines(asset, 'reflector'));

@@ -6,7 +6,7 @@ const options: swaggerJsdoc.Options = {
     info: {
       title: 'Stellar Unified Price Oracle & Aggregator API',
       version: '1.0.0',
-      description: `A Soroban-based price oracle aggregator that pulls from Chainlink, Redstone, Band, and Reflector, normalizes the data, and exposes it through a single clean API endpoint.
+      description: `A Soroban-based price oracle aggregator that pulls from CryptoCompare, Redstone, Band, and Reflector, normalizes the data, and exposes it through a single clean API endpoint.
 
 ## Features
 - Multi-source price aggregation with median calculation
@@ -738,10 +738,10 @@ const options: swaggerJsdoc.Options = {
         OracleSource: {
           type: 'object',
           properties: {
-            name: { type: 'string', example: 'Chainlink' },
+            name: { type: 'string', example: 'CryptoCompare' },
             active: { type: 'boolean', example: true },
             type: { type: 'string', example: 'off-chain' },
-            website: { type: 'string', example: 'https://chain.link' },
+            website: { type: 'string', example: 'https://www.cryptocompare.com' },
           },
         },
         HealthCheck: {

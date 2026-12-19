@@ -28,7 +28,7 @@ export type ProviderFetchResult =
   | { kind: 'no-price'; reason: string }
   | { kind: 'invalid-payload'; reason: string; issues: string };
 
-export type ProviderSchemaName = 'chainlink' | 'redstone' | 'band' | 'reflector';
+export type ProviderSchemaName = 'cryptocompare' | 'redstone' | 'band' | 'reflector' | 'chainlink';
 
 /** Hard bounds for decimals: scaling by 10^decimals must stay representable. */
 export const MIN_DECIMALS = 0;
@@ -59,7 +59,7 @@ const timestampSeconds = z
 
 // ── Per-provider response schemas ────────────────────────────────────────────
 
-const chainlinkResponse = z
+const cryptocompareResponse = z
   .object({
     USD: z
       .object({
@@ -101,7 +101,8 @@ const reflectorResponse = z
   .passthrough();
 
 const SCHEMAS: Record<ProviderSchemaName, z.ZodTypeAny> = {
-  chainlink: chainlinkResponse,
+  cryptocompare: cryptocompareResponse,
+  chainlink: cryptocompareResponse, // legacy alias (#1095)
   redstone: redstoneResponse,
   band: bandResponse,
   reflector: reflectorResponse,
@@ -138,8 +139,9 @@ export function parseProviderResponse(
   const data = parsed.data;
 
   switch (schema) {
+    case 'cryptocompare':
     case 'chainlink': {
-      const entry = (data as z.infer<typeof chainlinkResponse>).USD;
+      const entry = (data as z.infer<typeof cryptocompareResponse>).USD;
       if (!entry) {
         return { kind: 'no-price', reason: `no USD quote for ${asset}` };
       }
