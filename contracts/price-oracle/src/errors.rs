@@ -67,4 +67,22 @@ pub enum OracleError {
     EvidenceMissing = 48,
     // Issue #726 — stable contract read snapshot
     SnapshotUnavailable = 49,
+    // Referenced by existing modules but never declared (compile fix).
+    AssetNameTooLong = 50,
+    BatchIndexOutOfRange = 51,
+    UnsupportedProposalAction = 52,
+    InvalidCatalogVersion = 53,
+    DuplicateSigner = 54,
+    InsufficientSigners = 55,
+    TooManySigners = 56,
+    FeeTokenNotConfigured = 57,
+    InvalidEvidence = 58,
+    NotWhitelisted = 59,
+    ProposalCancelledError = 60,
+    // Issue #1075 — batch leaf source does not match the root committer.
+    BatchSourceMismatch = 61,
+    // Issue #1078 — governed decimals rescale cannot be represented exactly.
+    DecimalsRescaleOverflow = 62,
+    DecimalsRescaleInexact = 63,
+    FeedAlreadyRegistered = 64,
 }

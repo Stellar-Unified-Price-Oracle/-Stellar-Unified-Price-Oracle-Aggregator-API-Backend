@@ -52,6 +52,7 @@ mod timestamp_monotonicity_test;
 #[cfg(test)]
 mod upgrade_migration_test;
 #[cfg(test)]
+mod batch_deviation_decimals_test;
 mod feed_catalog_test;
 #[cfg(test)]
 mod upgrade_rehearsal_test;

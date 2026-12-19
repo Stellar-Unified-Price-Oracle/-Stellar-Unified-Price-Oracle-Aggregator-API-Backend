@@ -378,10 +378,10 @@ mod bench {
         };
 
         let mut leaves = Vec::new(&env);
-        leaves.push_back(crate::merkle::hash_leaf(&env, &entry));
+        leaves.push_back(crate::merkle::hash_leaf(&env, &entry).unwrap());
 
         // Build a simple tree for this entry
-        let root = crate::merkle::hash_leaf(&env, &entry);
+        let root = crate::merkle::hash_leaf(&env, &entry).unwrap();
         let proof = crate::types::MerkleProof {
             leaf_index: 0,
             siblings: Vec::new(&env),

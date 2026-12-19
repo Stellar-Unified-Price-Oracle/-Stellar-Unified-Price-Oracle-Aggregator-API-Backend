@@ -46,9 +46,35 @@ pub fn append_history(env: &Env, asset: &String, data_point: PriceDataPoint) {
 /// Returns true when the new price deviates from prev_price by more than
 /// threshold_bps.  Uses u128 arithmetic throughout to avoid i128 overflow
 /// under any input.
-pub fn deviation_exceeds(new_price: i128, prev_price: i128, threshold_bps: u32) -> bool {
+/// Deviation of `new_price` from `prev_price` in basis points.
+/// A zero previous price has no meaningful deviation ratio; it is reported
+/// as `u128::MAX` so callers treat it as "no usable reference" (Issue #1076)
+/// rather than as a reference everything passes against.
+pub fn deviation_bps(new_price: i128, prev_price: i128) -> u128 {
     if prev_price == 0 {
-        return false;
+        return u128::MAX;
+    }
+    let prev_abs = prev_price.unsigned_abs();
+    let diff: u128 = if (new_price >= 0) == (prev_price >= 0) {
+        let new_abs = new_price.unsigned_abs();
+        if new_abs >= prev_abs {
+            new_abs - prev_abs
+        } else {
+            prev_abs - new_abs
+        }
+    } else {
+        new_price.unsigned_abs().saturating_add(prev_abs)
+    };
+    diff.saturating_mul(10_000) / prev_abs
+}
+
+pub fn deviation_exceeds(new_price: i128, prev_price: i128, threshold_bps: u32) -> bool {
+    // Issue #1076 — a stored zero (legacy data, before zero was rejected on
+    // every write path) must not disable the guard: with no usable
+    // reference the strict outcome is to exceed, and recovery goes through
+    // the stale-reference rule or a governed rebase (Issue #1077).
+    if prev_price == 0 {
+        return new_price != 0;
     }
     let prev_abs = prev_price.unsigned_abs();
 

@@ -41,7 +41,7 @@ use crate::types::{
 mod admin;
 mod governance;
 mod queries;
-mod submission;
+pub(crate) mod submission;
 
 // Issue #383 — ABI version of the exported interface.  Bump only for a
 // breaking change to any exported entrypoint's shape (see
@@ -434,5 +434,50 @@ impl PriceOracleContract {
 
     pub fn get_feed_catalog_version(env: Env) -> u32 {
         queries::get_feed_catalog_version(&env)
+    }
+
+    // ── Feed catalog decimals (Issue #1078) ────────────────────────────────
+
+    /// Register a feed with its catalog decimals scale (one-time; later
+    /// changes go through the multisig `UpdateAssetDecimals` proposal,
+    /// which rescales the stored price exactly).
+    pub fn register_feed(
+        env: Env,
+        admin: Address,
+        asset: String,
+        decimals: u32,
+    ) -> Result<(), OracleError> {
+        admin::register_feed(&env, &admin, &asset, decimals)
+    }
+
+    pub fn get_feed_decimals(env: Env, asset: String) -> Option<u32> {
+        queries::get_feed_decimals(&env, &asset)
+    }
+
+    // ── Per-feed deviation guard (Issue #1077) ─────────────────────────────
+
+    pub fn set_feed_deviation_threshold(
+        env: Env,
+        admin: Address,
+        asset: String,
+        threshold_bps: Option<u32>,
+    ) -> Result<(), OracleError> {
+        admin::set_feed_deviation_threshold(&env, &admin, &asset, threshold_bps)
+    }
+
+    pub fn get_feed_deviation_threshold(env: Env, asset: String) -> Option<u32> {
+        queries::get_feed_deviation_threshold(&env, &asset)
+    }
+
+    pub fn set_deviation_max_age(
+        env: Env,
+        admin: Address,
+        max_age_secs: u64,
+    ) -> Result<(), OracleError> {
+        admin::set_deviation_max_age(&env, &admin, max_age_secs)
+    }
+
+    pub fn get_deviation_max_age(env: Env) -> u64 {
+        queries::get_deviation_max_age(&env)
     }
 }

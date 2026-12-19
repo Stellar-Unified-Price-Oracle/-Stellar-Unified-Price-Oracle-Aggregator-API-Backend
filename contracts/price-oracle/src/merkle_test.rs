@@ -93,8 +93,8 @@ mod merkle_tests {
         let env = Env::default();
         let source = Address::generate(&env);
         let entry = make_entry(&env, "XLM", 100_000_000, &source);
-        let h1 = hash_leaf(&env, &entry);
-        let h2 = hash_leaf(&env, &entry);
+        let h1 = hash_leaf(&env, &entry).unwrap();
+        let h2 = hash_leaf(&env, &entry).unwrap();
         assert_eq!(h1, h2);
         assert_eq!(h1.len(), 32);
     }
@@ -105,7 +105,7 @@ mod merkle_tests {
         let source = Address::generate(&env);
         let e1 = make_entry(&env, "XLM", 100_000_000, &source);
         let e2 = make_entry(&env, "BTC", 100_000_000, &source);
-        assert_ne!(hash_leaf(&env, &e1), hash_leaf(&env, &e2));
+        assert_ne!(hash_leaf(&env, &e1).unwrap(), hash_leaf(&env, &e2).unwrap());
     }
 
     #[test]
@@ -114,7 +114,7 @@ mod merkle_tests {
         let source = Address::generate(&env);
         let e1 = make_entry(&env, "XLM", 1, &source);
         let e2 = make_entry(&env, "XLM", 2, &source);
-        assert_ne!(hash_leaf(&env, &e1), hash_leaf(&env, &e2));
+        assert_ne!(hash_leaf(&env, &e1).unwrap(), hash_leaf(&env, &e2).unwrap());
     }
 
     // ── Unit: verify_proof (single leaf = root) ───────────────────────────────
@@ -125,13 +125,13 @@ mod merkle_tests {
         let source = Address::generate(&env);
         let entry = make_entry(&env, "XLM", 100_000_000, &source);
 
-        let root = hash_leaf(&env, &entry);
+        let root = hash_leaf(&env, &entry).unwrap();
         let proof = MerkleProof {
             leaf_index: 0,
             siblings: Vec::new(&env),
         };
 
-        assert!(verify_proof(&env, &entry, proof.leaf_index, &proof.siblings, &root));
+        assert!(verify_proof(&env, &entry, proof.leaf_index, 1, &proof.siblings, &root).unwrap());
     }
 
     #[test]
@@ -142,8 +142,8 @@ mod merkle_tests {
         let e0 = make_entry(&env, "XLM", 100_000_000, &source);
         let e1 = make_entry(&env, "BTC", 50_000_000_000, &source);
 
-        let h0 = hash_leaf(&env, &e0);
-        let h1 = hash_leaf(&env, &e1);
+        let h0 = hash_leaf(&env, &e0).unwrap();
+        let h1 = hash_leaf(&env, &e1).unwrap();
 
         let mut buf = Bytes::new(&env);
         buf.push_back(crate::merkle::NODE_DOMAIN_TAG);
@@ -154,12 +154,12 @@ mod merkle_tests {
         // Proof for leaf 0: sibling is h1
         let mut siblings0: Vec<Bytes> = Vec::new(&env);
         siblings0.push_back(h1.clone());
-        assert!(verify_proof(&env, &e0, 0, &siblings0, &root));
+        assert!(verify_proof(&env, &e0, 0, 2, &siblings0, &root).unwrap());
 
         // Proof for leaf 1: sibling is h0
         let mut siblings1: Vec<Bytes> = Vec::new(&env);
         siblings1.push_back(h0.clone());
-        assert!(verify_proof(&env, &e1, 1, &siblings1, &root));
+        assert!(verify_proof(&env, &e1, 1, 2, &siblings1, &root).unwrap());
     }
 
     #[test]
@@ -171,8 +171,8 @@ mod merkle_tests {
         let e1 = make_entry(&env, "BTC", 50_000_000_000, &source);
         let impostor = make_entry(&env, "XLM", 999, &source);
 
-        let h0 = hash_leaf(&env, &e0);
-        let h1 = hash_leaf(&env, &e1);
+        let h0 = hash_leaf(&env, &e0).unwrap();
+        let h1 = hash_leaf(&env, &e1).unwrap();
 
         let mut buf = Bytes::new(&env);
         buf.push_back(crate::merkle::NODE_DOMAIN_TAG);
@@ -184,7 +184,7 @@ mod merkle_tests {
         siblings.push_back(h1.clone());
 
         // Should fail because impostor != e0
-        assert!(!verify_proof(&env, &impostor, 0, &siblings, &root));
+        assert!(!verify_proof(&env, &impostor, 0, 2, &siblings, &root).unwrap());
     }
 
     #[test]
@@ -199,7 +199,7 @@ mod merkle_tests {
             siblings: Vec::new(&env),
         };
 
-        assert!(!verify_proof(&env, &entry, proof.leaf_index, &proof.siblings, &wrong_root));
+        assert!(!verify_proof(&env, &entry, proof.leaf_index, 1, &proof.siblings, &wrong_root).unwrap());
     }
 
     #[test]
@@ -211,8 +211,8 @@ mod merkle_tests {
         let e1 = make_entry(&env, "BTC", 50_000_000_000, &source);
 
         let mut leaves: Vec<Bytes> = Vec::new(&env);
-        leaves.push_back(hash_leaf(&env, &e0));
-        leaves.push_back(hash_leaf(&env, &e1));
+        leaves.push_back(hash_leaf(&env, &e0).unwrap());
+        leaves.push_back(hash_leaf(&env, &e1).unwrap());
 
         let (root, _) = build_tree(&env, leaves);
 
@@ -222,7 +222,7 @@ mod merkle_tests {
 
         // A proof attempting to prove an internal node as a leaf is rejected
         // because hash_leaf has 0x00 domain separation tag while internal nodes have 0x01
-        assert!(!verify_proof(&env, &fake_entry, 0, &empty_siblings, &root));
+        assert!(!verify_proof(&env, &fake_entry, 0, 2, &empty_siblings, &root).unwrap());
     }
 
     #[test]
@@ -236,16 +236,16 @@ mod merkle_tests {
         let e3 = make_entry(&env, "USDC", 1_000_000, &source);
 
         let mut leaves: Vec<Bytes> = Vec::new(&env);
-        leaves.push_back(hash_leaf(&env, &e0));
-        leaves.push_back(hash_leaf(&env, &e1));
-        leaves.push_back(hash_leaf(&env, &e2));
-        leaves.push_back(hash_leaf(&env, &e3));
+        leaves.push_back(hash_leaf(&env, &e0).unwrap());
+        leaves.push_back(hash_leaf(&env, &e1).unwrap());
+        leaves.push_back(hash_leaf(&env, &e2).unwrap());
+        leaves.push_back(hash_leaf(&env, &e3).unwrap());
 
         let (root, proofs) = build_tree(&env, leaves);
         let mut truncated_siblings = proofs.get(0).unwrap();
         truncated_siblings.pop_back();
 
-        assert!(!verify_proof(&env, &e0, 0, &truncated_siblings, &root));
+        assert!(!verify_proof(&env, &e0, 0, 4, &truncated_siblings, &root).unwrap());
     }
 
     #[test]
@@ -253,7 +253,7 @@ mod merkle_tests {
         let env = Env::default();
         let source = Address::generate(&env);
         let entry = make_entry(&env, "XLM", 100_000_000, &source);
-        let root = hash_leaf(&env, &entry);
+        let root = hash_leaf(&env, &entry).unwrap();
 
         let mut excessive_siblings: Vec<Bytes> = Vec::new(&env);
         let dummy = Bytes::from_array(&env, &[0u8; 32]);
@@ -261,7 +261,7 @@ mod merkle_tests {
             excessive_siblings.push_back(dummy.clone());
         }
 
-        assert!(!verify_proof(&env, &entry, 0, &excessive_siblings, &root));
+        assert!(!verify_proof(&env, &entry, 0, 1, &excessive_siblings, &root).unwrap());
     }
 
     // ── Unit: compute_root ────────────────────────────────────────────────────
@@ -272,7 +272,7 @@ mod merkle_tests {
         let source = Address::generate(&env);
         let entry = make_entry(&env, "XLM", 1, &source);
 
-        let h = hash_leaf(&env, &entry);
+        let h = hash_leaf(&env, &entry).unwrap();
         let mut leaves: Vec<Bytes> = Vec::new(&env);
         leaves.push_back(h.clone());
 
@@ -287,8 +287,8 @@ mod merkle_tests {
         let e0 = make_entry(&env, "XLM", 1, &source);
         let e1 = make_entry(&env, "BTC", 2, &source);
 
-        let h0 = hash_leaf(&env, &e0);
-        let h1 = hash_leaf(&env, &e1);
+        let h0 = hash_leaf(&env, &e0).unwrap();
+        let h1 = hash_leaf(&env, &e1).unwrap();
 
         let mut buf = Bytes::new(&env);
         buf.push_back(crate::merkle::NODE_DOMAIN_TAG);
@@ -310,7 +310,7 @@ mod merkle_tests {
         let (env, client, _admin, oracle) = setup();
 
         let entry = make_entry(&env, "XLM", 100_000_000, &oracle);
-        let leaf = hash_leaf(&env, &entry);
+        let leaf = hash_leaf(&env, &entry).unwrap();
 
         // Root of single-leaf tree is the leaf itself
         let root = leaf.clone();
@@ -352,7 +352,7 @@ mod merkle_tests {
         client.add_oracle_source(&admin, &oracle, &String::from_str(&env, "Chainlink"));
 
         let entry = make_entry(&env, "XLM", 100_000_000, &oracle);
-        let root = hash_leaf(&env, &entry);
+        let root = hash_leaf(&env, &entry).unwrap();
         let nonce = client.get_batch_nonce();
         client.submit_batch(&oracle, &nonce, &root);
 
@@ -395,7 +395,7 @@ mod merkle_tests {
         // Build leaves
         let mut leaves: Vec<Bytes> = Vec::new(&env);
         for e in &entries {
-            leaves.push_back(hash_leaf(&env, e));
+            leaves.push_back(hash_leaf(&env, e).unwrap());
         }
 
         let (root, proofs) = build_tree(&env, leaves);
@@ -433,7 +433,7 @@ mod merkle_tests {
         let (env, client, _admin, oracle) = setup();
 
         let entry = make_entry(&env, "XLM", 100_000_000, &oracle);
-        let root = hash_leaf(&env, &entry);
+        let root = hash_leaf(&env, &entry).unwrap();
         let nonce = client.get_batch_nonce();
         client.submit_batch(&oracle, &nonce, &root);
 
@@ -450,7 +450,7 @@ mod merkle_tests {
         let (env, client, _admin, oracle) = setup();
 
         let entry = make_entry(&env, "XLM", 100_000_000, &oracle);
-        let root = hash_leaf(&env, &entry);
+        let root = hash_leaf(&env, &entry).unwrap();
         let nonce = client.get_batch_nonce();
         client.submit_batch(&oracle, &nonce, &root);
 
@@ -470,7 +470,7 @@ mod merkle_tests {
         let (env, client, _admin, oracle) = setup();
 
         let entry = make_entry(&env, "XLM", 100_000_000, &oracle);
-        let root = hash_leaf(&env, &entry);
+        let root = hash_leaf(&env, &entry).unwrap();
 
         // nonce should be 0 but we pass 1
         let result = client.try_submit_batch(&oracle, &1u64, &root);
@@ -484,7 +484,7 @@ mod merkle_tests {
         for expected_nonce in 0u64..3 {
             assert_eq!(client.get_batch_nonce(), expected_nonce);
             let entry = make_entry(&env, "XLM", expected_nonce as i128, &oracle);
-            let root = hash_leaf(&env, &entry);
+            let root = hash_leaf(&env, &entry).unwrap();
             client.submit_batch(&oracle, &expected_nonce, &root);
         }
         assert_eq!(client.get_batch_nonce(), 3u64);
@@ -496,13 +496,13 @@ mod merkle_tests {
 
         // Batch 0
         let entry0 = make_entry(&env, "XLM", 100, &oracle);
-        let root0 = hash_leaf(&env, &entry0);
+        let root0 = hash_leaf(&env, &entry0).unwrap();
         let nonce0 = client.get_batch_nonce();
         client.submit_batch(&oracle, &nonce0, &root0);
 
         // Batch 1
         let entry1 = make_entry(&env, "BTC", 200, &oracle);
-        let root1 = hash_leaf(&env, &entry1);
+        let root1 = hash_leaf(&env, &entry1).unwrap();
         let nonce1 = client.get_batch_nonce();
         client.submit_batch(&oracle, &nonce1, &root1);
 
@@ -522,7 +522,7 @@ mod merkle_tests {
         let (env, client, _admin, oracle) = setup();
 
         let entry = make_entry(&env, "XLM", 100_000_000, &oracle);
-        let root = hash_leaf(&env, &entry);
+        let root = hash_leaf(&env, &entry).unwrap();
 
         // First commit succeeds at nonce 0 and moves the nonce to 1.
         let nonce = client.get_batch_nonce();
@@ -545,7 +545,7 @@ mod merkle_tests {
         let total = storage::RETAINED_BATCH_ROOTS + 2;
         for i in 0..total {
             let entry = make_entry(&env, "XLM", i as i128, &oracle);
-            let root = hash_leaf(&env, &entry);
+            let root = hash_leaf(&env, &entry).unwrap();
             let nonce = client.get_batch_nonce();
             client.submit_batch(&oracle, &nonce, &root);
         }
@@ -571,7 +571,7 @@ mod merkle_tests {
         let (env, client, _admin, oracle) = setup();
 
         let entry = make_entry(&env, "XLM", 100_000_000, &oracle);
-        let root = hash_leaf(&env, &entry);
+        let root = hash_leaf(&env, &entry).unwrap();
         let nonce = client.get_batch_nonce();
         client.submit_batch(&oracle, &nonce, &root);
 
@@ -596,7 +596,7 @@ mod merkle_tests {
         let (env, client, _admin, oracle) = setup();
 
         let entry = make_entry(&env, "XLM", 100_000_000, &oracle);
-        let root = hash_leaf(&env, &entry);
+        let root = hash_leaf(&env, &entry).unwrap();
         let nonce = client.get_batch_nonce();
         client.submit_batch(&oracle, &nonce, &root);
 
@@ -656,7 +656,7 @@ mod merkle_tests {
         let (env, client, _admin, oracle) = setup();
 
         let entry = make_entry(&env, "XLM", 100_000_000, &oracle);
-        let root = hash_leaf(&env, &entry);
+        let root = hash_leaf(&env, &entry).unwrap();
         let nonce = client.get_batch_nonce();
         client.submit_batch(&oracle, &nonce, &root);
 
@@ -796,7 +796,7 @@ mod merkle_tests {
 
         let entry = make_entry(&env, "XLM", 100_000_000, &oracle);
         let mut leaves = soroban_sdk::Vec::new(&env);
-        leaves.push_back(crate::merkle::hash_leaf(&env, &entry));
+        leaves.push_back(crate::merkle::hash_leaf(&env, &entry).unwrap());
 
         let (root, proofs) = build_tree(&env, leaves);
         let proof = proofs.get(0).unwrap();
@@ -832,7 +832,7 @@ mod merkle_tests {
 
         let entry = make_entry(&env, "BTC", 100_000_000, &oracle);
         let mut leaves = soroban_sdk::Vec::new(&env);
-        leaves.push_back(crate::merkle::hash_leaf(&env, &entry));
+        leaves.push_back(crate::merkle::hash_leaf(&env, &entry).unwrap());
 
         let (root, proofs) = build_tree(&env, leaves);
         let proof = proofs.get(0).unwrap();
@@ -864,7 +864,7 @@ mod merkle_tests {
 
         let entry = make_entry(&env, "ETH", 100_000_000, &oracle);
         let mut leaves = soroban_sdk::Vec::new(&env);
-        leaves.push_back(crate::merkle::hash_leaf(&env, &entry));
+        leaves.push_back(crate::merkle::hash_leaf(&env, &entry).unwrap());
 
         let (root, _proofs) = build_tree(&env, leaves);
 
@@ -885,7 +885,7 @@ mod merkle_tests {
 
         let entry = make_entry(&env, "USDC", 100_000_000, &oracle);
         let mut leaves = soroban_sdk::Vec::new(&env);
-        leaves.push_back(crate::merkle::hash_leaf(&env, &entry));
+        leaves.push_back(crate::merkle::hash_leaf(&env, &entry).unwrap());
 
         let (root, proofs) = build_tree(&env, leaves);
         let proof = proofs.get(0).unwrap();
