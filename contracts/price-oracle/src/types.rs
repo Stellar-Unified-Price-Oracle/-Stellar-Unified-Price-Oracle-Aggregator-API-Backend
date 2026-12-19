@@ -194,6 +194,8 @@ pub enum ProposalAction {
     UpdateAssetDecimals(String, u32),
     // Issue #725 — Feed catalog version commitment
     CommitFeedCatalog(u32, BytesN<32>),
+    // Issue #1080 — slashing only via multisig proposal (source, amount, reason)
+    SlashSource(Address, i128, String),
 }
 
 // Issue #725 — On-chain feed catalog commitment
@@ -283,6 +285,16 @@ pub struct CanaryConfig {
     pub share_bps: u32,
 }
 
+/// Issue #1079 — stake that has been requested for withdrawal and is
+/// waiting out the unbonding period.  The amount remains part of the
+/// source's tracked stake (and remains slashable) until `withdraw_stake`.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UnbondingRequest {
+    pub amount: i128,
+    pub unlock_time: u64,
+}
+
 #[contracttype]
 #[derive(Clone)]
 pub enum DataKey {
@@ -304,12 +316,14 @@ pub enum DataKey {
     DeviationThreshold,
     // Issue #70 — reputation
     SourceReputation(Address),
-    BatchNonce,
-    BatchRoot(u64),
+    // Issue #1081 — batch state is keyed per committer so concurrent
+    // sources never race on a single global nonce.
+    BatchNonce(Address),
+    BatchRoot(Address, u64),
     // Issue #567 — committed entry count per batch (enables leaf_index < batch_size check)
-    BatchSize(u64),
-    BatchAppliedLeaves(u64),
-    BatchPruneWatermark,
+    BatchSize(Address, u64),
+    BatchAppliedLeaves(Address, u64),
+    BatchPruneWatermark(Address),
     QueryFee,
     Whitelist(Address),
     FeeBalance,
@@ -319,6 +333,10 @@ pub enum DataKey {
     StakeTreasury,
     SlashHistory(Address, u32),
     SlashCount(Address),
+    // Issue #1079 — pending unbonding request per source
+    UnbondingStake(Address),
+    PolicyVersion,
+    FeedCatalogCommitment,
     // Issue #67 — multi-sig
     MultiSigConfig,
     ProposalCount,
@@ -342,5 +360,5 @@ pub enum DataKey {
     PendingAdmin,
     // Issue #731 — selective pause of individual feeds and write paths
     FeedPaused(String),
-    WritePathPaused(Symbol),
+    WritePathPaused(String),
 }

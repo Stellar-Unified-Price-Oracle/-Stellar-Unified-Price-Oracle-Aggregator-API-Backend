@@ -67,4 +67,23 @@ pub enum OracleError {
     EvidenceMissing = 48,
     // Issue #726 — stable contract read snapshot
     SnapshotUnavailable = 49,
+    // Variants referenced by existing modules but never declared (main did
+    // not compile without them).
+    InvalidCatalogVersion = 50,
+    AssetNameTooLong = 51,
+    BatchIndexOutOfRange = 52,
+    InvalidEvidence = 53,
+    NotWhitelisted = 54,
+    ProposalCancelledError = 55,
+    InsufficientSigners = 56,
+    TooManySigners = 57,
+    DuplicateSigner = 58,
+    UnsupportedProposalAction = 59,
+    FeeTokenNotConfigured = 60,
+    // Issue #1079 — unbonding / unstake
+    NoUnbondingStake = 61,
+    UnbondingNotElapsed = 62,
+    InvalidUnstakeAmount = 63,
+    // Issue #1080 — slashing is multisig-only
+    SlashRequiresMultisig = 64,
 }

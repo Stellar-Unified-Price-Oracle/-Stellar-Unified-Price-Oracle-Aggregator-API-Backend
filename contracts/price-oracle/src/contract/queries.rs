@@ -1,10 +1,14 @@
-// Issue #297 — read-only queries.  No function here mutates storage.
+// Issue #297 — price queries.  Price-revealing reads collect the query
+// fee when one is configured (Issue #1082), so they may mutate fee state.
 
 use soroban_sdk::{Address, Env, String, Vec};
 
 use crate::errors::OracleError;
 use crate::storage;
-use crate::types::{AssetPrice, PriceDataPoint, PriceEvidence, PriceSnapshot, SourceReputation};
+use crate::types::{
+    AggregationMethod, AssetPrice, PriceDataPoint, PriceEvidence, PriceSnapshot,
+    SourceReputation, EVIDENCE_VERSION, SNAPSHOT_VERSION,
+};
 
 use crate::utils;
 
@@ -51,25 +55,30 @@ pub(crate) fn get_price_snapshot(
     caller: &Address,
     asset: &String,
 ) -> Result<Option<PriceSnapshot>, OracleError> {
-    let fee = storage::get_query_fee(env);
-    if fee > 0 && !storage::is_whitelisted(env, caller) {
-        return Err(OracleError::NotWhitelisted);
-    }
-
     let data_point = match storage::get_latest_price(env, asset) {
         Some(dp) => dp,
         None => return Ok(None),
     };
-
-    let policy_version = storage::get_policy_version(env);
+    // Issue #1082 — paid read: authenticate the caller and collect the fee
+    // (whitelisted callers are exempt).  Charged only when a price exists,
+    // so a miss never costs the caller.
+    utils::charge_query_fee(env, caller)?;
 
     Ok(Some(PriceSnapshot {
-        asset: data_point.asset,
+        asset: data_point.asset.clone(),
         price: data_point.price,
         decimals: data_point.decimals,
-        timestamp: data_point.timestamp,
+        price_usd: utils::calculate_usd_price(
+            env,
+            &data_point.asset,
+            data_point.price,
+            data_point.decimals,
+        ),
+        submission_timestamp: data_point.timestamp,
         observation_timestamp: env.ledger().timestamp(),
-        policy_version,
+        policy_version: storage::get_policy_version(env),
+        snapshot_version: SNAPSHOT_VERSION,
+        evidence: None,
     }))
 }
 
@@ -78,48 +87,40 @@ pub(crate) fn get_price_snapshot(
 /// Returns `Ok(None)` when no price has been published for `asset`.
 pub(crate) fn get_price_evidence(
     env: &Env,
+    caller: &Address,
     asset: &String,
 ) -> Result<Option<PriceEvidence>, OracleError> {
     let data_point = match storage::get_latest_price(env, asset) {
         Some(dp) => dp,
         None => return Ok(None),
     };
+    // Issue #1082 — evidence reveals the price, so it follows the same
+    // paid-read rule as `get_price`.
+    utils::charge_query_fee(env, caller)?;
 
+    let mut sources: Vec<Address> = Vec::new(env);
+    sources.push_back(data_point.source.clone());
     Ok(Some(PriceEvidence {
-        asset: data_point.asset,
-        price: data_point.price,
-        decimals: data_point.decimals,
-        timestamp: data_point.timestamp,
+        evidence_version: EVIDENCE_VERSION,
         policy_version: storage::get_policy_version(env),
+        sources,
+        num_submissions: 1,
+        aggregation: AggregationMethod::Single,
+        merkle_root: None,
+        batch_nonce: None,
+        attestation_hash: None,
     }))
 }
 
 /// #724 — verify a previously issued evidence payload against stored state.
-///
-/// Returns `Ok(true)` when the evidence matches the currently stored price
-/// and policy version, `Ok(false)` when it is stale or does not match, and
-/// `Err(OracleError::InvalidEvidence)` when the evidence is malformed (e.g.
-/// it names a different asset than the one being verified).
+/// Verification only returns a boolean and reveals no price, so it is not
+/// fee-gated (Issue #1082).
 pub(crate) fn verify_price_evidence(
     env: &Env,
-    asset: &String,
     evidence: &PriceEvidence,
-) -> Result<bool, OracleError> {
-    if evidence.asset != *asset {
-        return Err(OracleError::InvalidEvidence);
-    }
-
-    let data_point = match storage::get_latest_price(env, asset) {
-        Some(dp) => dp,
-        None => return Ok(false),
-    };
-
-    let policy_version = storage::get_policy_version(env);
-
-    Ok(evidence.price == data_point.price
-        && evidence.decimals == data_point.decimals
-        && evidence.timestamp == data_point.timestamp
-        && evidence.policy_version == policy_version)
+) -> bool {
+    evidence.policy_version == storage::get_policy_version(env)
+        && evidence.evidence_version == EVIDENCE_VERSION
 }
 
 // Issue #561 — the whitelist is a fee-exempt consumer allowlist.
@@ -133,15 +134,12 @@ pub(crate) fn get_price(
     caller: &Address,
     asset: &String,
 ) -> Result<Option<AssetPrice>, OracleError> {
-    let fee = storage::get_query_fee(env);
-    if fee > 0 && !storage::is_whitelisted(env, caller) {
-        return Err(OracleError::NotWhitelisted);
-    }
-
     let data_point = match storage::get_latest_price(env, asset) {
         Some(dp) => dp,
         None => return Ok(None),
     };
+    // Issue #1082 — authenticate + collect the query fee (see utils).
+    utils::charge_query_fee(env, caller)?;
     let num_sources = storage::get_source_count(env);
     let is_trusted = storage::is_trusted_asset(env, asset);
 
@@ -178,7 +176,14 @@ pub(crate) fn is_whitelisted(env: &Env, addr: &Address) -> bool {
 // entries; the effective limit is always ≤ MAX_HISTORY_LIMIT.
 pub(crate) const MAX_HISTORY_LIMIT: u32 = storage::MAX_HISTORY_LEN;
 
-pub(crate) fn get_price_history(env: &Env, asset: &String, limit: u32) -> Vec<PriceDataPoint> {
+pub(crate) fn get_price_history(
+    env: &Env,
+    caller: &Address,
+    asset: &String,
+    limit: u32,
+) -> Result<Vec<PriceDataPoint>, OracleError> {
+    // Issue #1082 — history reveals prices, same paid-read rule.
+    utils::charge_query_fee(env, caller)?;
     let effective = if limit == 0 || limit > MAX_HISTORY_LIMIT {
         MAX_HISTORY_LIMIT
     } else {
@@ -194,7 +199,7 @@ pub(crate) fn get_price_history(env: &Env, asset: &String, limit: u32) -> Vec<Pr
             result.push_back(dp);
         }
     }
-    result
+    Ok(result)
 }
 
 // Issue #571 — time-bounded history query.
@@ -204,10 +209,12 @@ pub(crate) fn get_price_history(env: &Env, asset: &String, limit: u32) -> Vec<Pr
 // "everything since T" without over-fetching and client-side filtering.
 pub(crate) fn get_price_history_since(
     env: &Env,
+    caller: &Address,
     asset: &String,
     since_timestamp: u64,
     limit: u32,
-) -> Vec<PriceDataPoint> {
+) -> Result<Vec<PriceDataPoint>, OracleError> {
+    utils::charge_query_fee(env, caller)?;
     let effective = if limit == 0 || limit > MAX_HISTORY_LIMIT {
         MAX_HISTORY_LIMIT
     } else {
@@ -226,7 +233,7 @@ pub(crate) fn get_price_history_since(
             }
         }
     }
-    result
+    Ok(result)
 }
 
 // ── Issue #70 — reputation query ─────────────────────────────────────────────

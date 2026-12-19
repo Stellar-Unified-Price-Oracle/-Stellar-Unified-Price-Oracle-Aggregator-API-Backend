@@ -163,3 +163,33 @@ pub fn vec_contains_address(vec: &Vec<Address>, target: &Address) -> bool {
     }
     false
 }
+
+// ── Issue #1082 — paid price reads ────────────────────────────────────────────
+//
+// Economic model: when a non-zero query fee is configured, price reads are
+// paid.  The caller must authenticate (`require_auth`) so the whitelist
+// check cannot be spoofed by passing somebody else's address; whitelisted
+// callers read for free, everyone else transfers `fee` of the configured
+// fee token to this contract, where it accumulates in `FeeBalance` for
+// `withdraw_fees`.  A zero fee means free public reads and no auth is
+// required, preserving simulation-only access for deployments that have
+// not configured a fee.
+pub fn charge_query_fee(env: &Env, caller: &Address) -> Result<(), crate::errors::OracleError> {
+    let fee = storage::get_query_fee(env);
+    if fee <= 0 {
+        return Ok(());
+    }
+    // Identity first: without this, anyone could pass a whitelisted
+    // address as a plain argument and bypass the fee.
+    caller.require_auth();
+    if storage::is_whitelisted(env, caller) {
+        return Ok(());
+    }
+    let fee_token = storage::get_fee_token(env)
+        .ok_or(crate::errors::OracleError::FeeTokenNotConfigured)?;
+    let token_client = soroban_sdk::token::Client::new(env, &fee_token);
+    token_client.transfer(caller, &env.current_contract_address(), &fee);
+    let balance = storage::get_fee_balance(env);
+    storage::set_fee_balance(env, &(balance + fee));
+    Ok(())
+}

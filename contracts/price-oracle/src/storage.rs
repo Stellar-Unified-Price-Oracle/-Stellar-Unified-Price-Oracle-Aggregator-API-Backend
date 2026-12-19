@@ -1,7 +1,7 @@
 use soroban_sdk::{Address, Bytes, BytesN, Env, String, Vec};
 
 use crate::errors::OracleError;
-use crate::types::{DataKey, FeedCatalogCommitment, GovernanceConfig, GovernanceProposal, MultiSigConfig, MultiSigProposal, PriceDataPoint, SourceReputation};
+use crate::types::{DataKey, FeedCatalogCommitment, GovernanceConfig, GovernanceProposal, MultiSigConfig, MultiSigProposal, PriceDataPoint, SourceReputation, UnbondingRequest};
 
 // Maximum number of historical data points kept per asset.
 // Older entries beyond this cap are dropped on each write, keeping instance
@@ -370,78 +370,92 @@ pub fn get_deviation_threshold(env: &Env) -> Option<u32> {
     env.storage().instance().get(&DataKey::DeviationThreshold)
 }
 
-pub fn get_batch_nonce(env: &Env) -> u64 {
+// Issue #1081 — batch nonces, roots, sizes, applied-leaf trackers and prune
+// watermarks are all keyed by committer.  Two sources can therefore commit
+// at the same nonce value concurrently; replay protection is per source
+// (a source can never reuse its own nonce), and retention pruning for one
+// committer never evicts another committer's roots.
+pub fn get_batch_nonce(env: &Env, source: &Address) -> u64 {
     env.storage()
         .instance()
-        .get(&DataKey::BatchNonce)
+        .get(&DataKey::BatchNonce(source.clone()))
         .unwrap_or(0)
 }
 
-pub fn increment_batch_nonce(env: &Env) -> u64 {
-    let next = get_batch_nonce(env) + 1;
-    env.storage().instance().set(&DataKey::BatchNonce, &next);
+pub fn increment_batch_nonce(env: &Env, source: &Address) -> u64 {
+    let next = get_batch_nonce(env, source) + 1;
+    env.storage()
+        .instance()
+        .set(&DataKey::BatchNonce(source.clone()), &next);
     next
 }
 
 // Issue #385 — Merkle batch replay / DoS hardening.
 //
-// Only the most recent RETAINED_BATCH_ROOTS roots are retained.  Older roots
-// (and their applied-leaf trackers) are pruned on every new batch commit so
-// batch bookkeeping cannot grow without bound over the contract's lifetime.
-// A watermark avoids rescanning already-pruned nonces on each commit.
+// Only the most recent RETAINED_BATCH_ROOTS roots per committer are
+// retained.  Older roots (and their applied-leaf trackers) are pruned on
+// every new batch commit by that committer so batch bookkeeping cannot
+// grow without bound over the contract's lifetime.  A per-committer
+// watermark avoids rescanning already-pruned nonces on each commit.
 pub const RETAINED_BATCH_ROOTS: u64 = 16;
 
-pub fn set_batch_root(env: &Env, nonce: u64, root: &Bytes) {
+pub fn set_batch_root(env: &Env, source: &Address, nonce: u64, root: &Bytes) {
     env.storage()
         .instance()
-        .set(&DataKey::BatchRoot(nonce), root);
+        .set(&DataKey::BatchRoot(source.clone(), nonce), root);
     // The just-committed root is at `nonce`; the next batch will be `nonce + 1`.
-    prune_batch_roots(env, nonce + 1);
+    prune_batch_roots(env, source, nonce + 1);
 }
 
 /// Store the number of entries in a batch alongside its root.
 /// Required for enforce leaf_index < batch_size (Issue #567).
-pub fn set_batch_size(env: &Env, nonce: u64, size: u32) {
+pub fn set_batch_size(env: &Env, source: &Address, nonce: u64, size: u32) {
     env.storage()
         .instance()
-        .set(&DataKey::BatchSize(nonce), &size);
+        .set(&DataKey::BatchSize(source.clone(), nonce), &size);
 }
 
-pub fn get_batch_size(env: &Env, nonce: u64) -> Option<u32> {
-    env.storage().instance().get(&DataKey::BatchSize(nonce))
+pub fn get_batch_size(env: &Env, source: &Address, nonce: u64) -> Option<u32> {
+    env.storage()
+        .instance()
+        .get(&DataKey::BatchSize(source.clone(), nonce))
 }
 
-pub fn get_batch_root(env: &Env, nonce: u64) -> Option<Bytes> {
-    env.storage().instance().get(&DataKey::BatchRoot(nonce))
+pub fn get_batch_root(env: &Env, source: &Address, nonce: u64) -> Option<Bytes> {
+    env.storage()
+        .instance()
+        .get(&DataKey::BatchRoot(source.clone(), nonce))
 }
 
-fn prune_batch_roots(env: &Env, current_nonce: u64) {
+fn prune_batch_roots(env: &Env, source: &Address, current_nonce: u64) {
     let keep_from = current_nonce.saturating_sub(RETAINED_BATCH_ROOTS);
-    let watermark = get_batch_prune_watermark(env);
+    let watermark = get_batch_prune_watermark(env, source);
     let prune_to = keep_from.max(watermark).min(current_nonce);
 
     let mut k = watermark;
     while k < prune_to {
-        env.storage().instance().remove(&DataKey::BatchRoot(k));
         env.storage()
             .instance()
-            .remove(&DataKey::BatchSize(k));
+            .remove(&DataKey::BatchRoot(source.clone(), k));
         env.storage()
             .instance()
-            .remove(&DataKey::BatchAppliedLeaves(k));
+            .remove(&DataKey::BatchSize(source.clone(), k));
+        env.storage()
+            .instance()
+            .remove(&DataKey::BatchAppliedLeaves(source.clone(), k));
         k += 1;
     }
     if prune_to > watermark {
         env.storage()
             .instance()
-            .set(&DataKey::BatchPruneWatermark, &prune_to);
+            .set(&DataKey::BatchPruneWatermark(source.clone()), &prune_to);
     }
 }
 
-pub fn get_batch_prune_watermark(env: &Env) -> u64 {
+pub fn get_batch_prune_watermark(env: &Env, source: &Address) -> u64 {
     env.storage()
         .instance()
-        .get(&DataKey::BatchPruneWatermark)
+        .get(&DataKey::BatchPruneWatermark(source.clone()))
         .unwrap_or(0)
 }
 
@@ -450,17 +464,22 @@ pub fn get_batch_prune_watermark(env: &Env) -> u64 {
 /// `apply_batch_entry` is permissionless (the Merkle proof is the
 /// authorization), so without a per-batch applied-set anyone could re-apply
 /// the same leaf repeatedly, spamming history with duplicate entries.  The
-/// tracker makes each leaf single-use per batch; it is pruned together with
-/// its root once the batch ages out of RETAINED_BATCH_ROOTS.
-pub fn get_batch_applied_leaves(env: &Env, nonce: u64) -> Vec<u32> {
+/// tracker makes each leaf single-use per (committer, batch); it is pruned
+/// together with its root once the batch ages out of RETAINED_BATCH_ROOTS.
+pub fn get_batch_applied_leaves(env: &Env, source: &Address, nonce: u64) -> Vec<u32> {
     env.storage()
         .instance()
-        .get(&DataKey::BatchAppliedLeaves(nonce))
+        .get(&DataKey::BatchAppliedLeaves(source.clone(), nonce))
         .unwrap_or_else(|| Vec::new(env))
 }
 
-pub fn mark_batch_leaf_applied(env: &Env, nonce: u64, leaf_index: u32) -> Result<(), OracleError> {
-    let mut applied = get_batch_applied_leaves(env, nonce);
+pub fn mark_batch_leaf_applied(
+    env: &Env,
+    source: &Address,
+    nonce: u64,
+    leaf_index: u32,
+) -> Result<(), OracleError> {
+    let mut applied = get_batch_applied_leaves(env, source, nonce);
     for i in 0..applied.len() {
         if let Some(idx) = applied.get(i) {
             if idx == leaf_index {
@@ -471,7 +490,7 @@ pub fn mark_batch_leaf_applied(env: &Env, nonce: u64, leaf_index: u32) -> Result
     applied.push_back(leaf_index);
     env.storage()
         .instance()
-        .set(&DataKey::BatchAppliedLeaves(nonce), &applied);
+        .set(&DataKey::BatchAppliedLeaves(source.clone(), nonce), &applied);
     Ok(())
 }
 
@@ -821,3 +840,36 @@ pub fn set_feed_catalog_commitment(env: &Env, commitment: &FeedCatalogCommitment
         .set(&DataKey::FeedCatalogCommitment, commitment);
 }
 
+
+// ── Issue #1079 — unbonding stake ─────────────────────────────────────────────
+
+pub fn get_unbonding(env: &Env, addr: &Address) -> Option<UnbondingRequest> {
+    env.storage()
+        .instance()
+        .get(&DataKey::UnbondingStake(addr.clone()))
+}
+
+pub fn set_unbonding(env: &Env, addr: &Address, request: &UnbondingRequest) {
+    env.storage()
+        .instance()
+        .set(&DataKey::UnbondingStake(addr.clone()), request);
+}
+
+pub fn clear_unbonding(env: &Env, addr: &Address) {
+    env.storage()
+        .instance()
+        .remove(&DataKey::UnbondingStake(addr.clone()));
+}
+
+// ── Policy version (snapshot/evidence, Issues #724/#726) ─────────────────────
+
+pub fn get_policy_version(env: &Env) -> u32 {
+    env.storage()
+        .instance()
+        .get(&DataKey::PolicyVersion)
+        .unwrap_or(1)
+}
+
+pub fn set_policy_version(env: &Env, version: u32) {
+    env.storage().instance().set(&DataKey::PolicyVersion, &version);
+}

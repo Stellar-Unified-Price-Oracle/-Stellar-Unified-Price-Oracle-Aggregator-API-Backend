@@ -10,7 +10,10 @@ use crate::storage;
 use crate::types::{
     AssetPrice, FeedCatalogCommitment, MultiSigConfig, PriceDataPoint, SourceReputation,
 };
-use crate::utils::{append_history, apply_reputation_decay, calculate_usd_price, deviation_exceeds, update_reputation, vec_contains_address};
+use crate::utils::{
+    append_history, apply_reputation_decay, calculate_usd_price, charge_query_fee,
+    deviation_exceeds, update_reputation, vec_contains_address,
+};
 
 // Issue #375 — minimum delay between a queued WASM upgrade and its execution.
 const UPGRADE_TIMELOCK_SECS: u64 = 172_800; // 48 hours
@@ -387,12 +390,22 @@ impl ProxyContract {
         Ok(data_point)
     }
 
-    pub fn get_price(env: Env, asset: String) -> Option<AssetPrice> {
-        let data_point = storage::get_latest_price(&env, &asset)?;
+    /// Issue #1082 — the proxy must not be a free bypass around the paid
+    /// read rule: same authenticated-caller + fee collection as the oracle.
+    pub fn get_price(
+        env: Env,
+        caller: Address,
+        asset: String,
+    ) -> Result<Option<AssetPrice>, OracleError> {
+        let data_point = match storage::get_latest_price(&env, &asset) {
+            Some(dp) => dp,
+            None => return Ok(None),
+        };
+        charge_query_fee(&env, &caller)?;
         let num_sources = storage::get_source_count(&env);
         let is_trusted = storage::is_trusted_asset(&env, &asset);
 
-        Some(AssetPrice {
+        Ok(Some(AssetPrice {
             asset: data_point.asset.clone(),
             price: data_point.price,
             decimals: data_point.decimals,
@@ -406,14 +419,20 @@ impl ProxyContract {
             source: data_point.source,
             num_sources,
             is_trusted,
-        })
+        }))
     }
 
     pub fn get_assets(env: Env) -> Vec<String> {
         storage::get_all_assets(&env)
     }
 
-    pub fn get_price_history(env: Env, asset: String, limit: u32) -> Vec<PriceDataPoint> {
+    pub fn get_price_history(
+        env: Env,
+        caller: Address,
+        asset: String,
+        limit: u32,
+    ) -> Result<Vec<PriceDataPoint>, OracleError> {
+        charge_query_fee(&env, &caller)?;
         let all_history = storage::get_price_history(&env, &asset);
         let len = all_history.len();
         let start = if len > limit { len - limit } else { 0 };
@@ -423,7 +442,7 @@ impl ProxyContract {
                 result.push_back(dp);
             }
         }
-        result
+        Ok(result)
     }
 
     pub fn add_oracle_source(

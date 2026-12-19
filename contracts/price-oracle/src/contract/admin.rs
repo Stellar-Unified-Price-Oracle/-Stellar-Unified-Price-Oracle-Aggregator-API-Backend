@@ -14,8 +14,9 @@ use soroban_sdk::{token, Address, BytesN, Env, String};
 use crate::errors::OracleError;
 use crate::events::{
     AdminTransferAccepted, AdminTransferCancelled, AdminTransferProposed, DeviationThresholdSet,
-    FeedPaused, FeedUnpaused, ReputationReset, SourceAdded, SourceRemoved, StakeTreasurySet,
-    TrustedAssetSet, WritePathPaused, WritePathUnpaused,
+    FeedPaused, FeedUnpaused, FeesWithdrawn, QueryFeeSet, ReputationReset, SourceAdded,
+    SourceRemoved, StakeTreasurySet, TrustedAssetSet, WhitelistUpdated, WritePathPaused,
+    WritePathUnpaused,
 };
 use crate::storage;
 use crate::types::FeedCatalogCommitment;

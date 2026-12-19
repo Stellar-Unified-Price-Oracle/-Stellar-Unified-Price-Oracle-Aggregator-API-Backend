@@ -40,13 +40,26 @@ pub const LEAF_DOMAIN_TAG: u8 = 0x00;
 pub const NODE_DOMAIN_TAG: u8 = 0x01;
 
 fn string_to_bytes(env: &Env, s: &String) -> Bytes {
+    // Every entrypoint validates length via `validate_string_len` before
+    // hashing, and a strkey-encoded source address is well under the cap,
+    // so the over-long branch is unreachable in production; it exists only
+    // to keep this helper total (never panicking) for direct callers.
     let len = s.len() as usize;
     if len > MAX_STRING_LEN {
-        return Err(OracleError::AssetNameTooLong);
+        return Bytes::new(env);
     }
     let mut buf = [0u8; MAX_STRING_LEN];
     s.copy_into_slice(&mut buf[..len]);
-    Ok(Bytes::from_slice(env, &buf[..len]))
+    Bytes::from_slice(env, &buf[..len])
+}
+
+/// Reject asset/source strings too long to encode in a leaf hash
+/// (Issue #568).  Called at every submission boundary before hashing.
+pub fn validate_string_len(s: &String) -> Result<(), OracleError> {
+    if s.len() as usize > MAX_STRING_LEN {
+        return Err(OracleError::AssetNameTooLong);
+    }
+    Ok(())
 }
 
 // -- Leaf encoding -----------------------------------------------------------------
@@ -80,8 +93,8 @@ pub fn hash_leaf(env: &Env, entry: &BatchPriceEntry) -> Bytes {
     buf.append(&Bytes::from_array(env, &dec_bytes));
     let ts_bytes = entry.timestamp.to_be_bytes();
     buf.append(&Bytes::from_array(env, &ts_bytes));
-    buf.append(&string_to_bytes(env, &entry.source.to_string())?);
-    Ok(env.crypto().sha256(&buf).into())
+    buf.append(&string_to_bytes(env, &entry.source.to_string()));
+    env.crypto().sha256(&buf).into()
 }
 
 // -- Node hashing ------------------------------------------------------------------
@@ -121,7 +134,7 @@ pub fn verify_proof(
     if leaf_index >= batch_size {
         return Err(OracleError::BatchIndexOutOfRange);
     }
-    let mut current = hash_leaf(env, entry)?;
+    let mut current = hash_leaf(env, entry);
     let mut index = leaf_index;
     let mut level_size = batch_size;
     let mut sibling_cursor = 0u32;
