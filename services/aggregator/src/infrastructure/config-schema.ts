@@ -213,6 +213,9 @@ const envShape = {
     PORT: intVar(4000, 1, 65535),
     POLLING_INTERVAL_MS: intVar(30000, 100, 3_600_000),
     STALENESS_THRESHOLD_MS: intVar(120000, 1, 86_400_000),
+    // Hard cap on source-price retention (#1091): entries older than this are
+    // evicted from the aggregator instead of contributing forever.
+    PRICE_HARD_MAX_AGE_MS: intVar(900000, 1, 86_400_000),
 
     SOROBAN_RPC_URL: urlVar('https://soroban-testnet.stellar.org'),
     CONTRACT_ID: z.string().default(''),
@@ -416,6 +419,15 @@ const envSchema = z.object(envShape).superRefine((value, ctx) => {
       message:
         `must be <= REGION_DRIFT_ALERT_PERCENT (${value.REGION_DRIFT_ALERT_PERCENT}) ` +
         'otherwise a quarantined region can never recover',
+    });
+  }
+  if (value.PRICE_HARD_MAX_AGE_MS < value.STALENESS_THRESHOLD_MS) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['PRICE_HARD_MAX_AGE_MS'],
+      message:
+        `must be >= STALENESS_THRESHOLD_MS (${value.STALENESS_THRESHOLD_MS}) ` +
+        'otherwise still-fresh source prices would be evicted',
     });
   }
   if (value.BROWNOUT_MAX_PRICE_AGE_MS > value.STALENESS_THRESHOLD_MS) {

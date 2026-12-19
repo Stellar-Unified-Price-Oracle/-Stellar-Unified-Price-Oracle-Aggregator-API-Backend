@@ -207,6 +207,8 @@ All metrics exported by services:
 
 ### Aggregator Service (`/metrics` on port 4002)
 - `oracle_source_*` — Source latency, requests, uptime
+- `oracle_source_fetches_total` — Source prices fetched per asset/source (one per source per poll round); use for "source stopped updating" alerts
+- `oracle_aggregate_contributions_total` — Times a source contributed to an aggregate per asset/source (at most once per poll round); fetches and contributions are separate series and must not be summed
 - `onchain_price_staleness_seconds` — On-chain staleness per asset
 - `ws_connections_*` — WebSocket connection metrics
 - `oracle_api_budget_utilization_ratio` — Cost tracking

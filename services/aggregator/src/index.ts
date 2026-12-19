@@ -6,7 +6,7 @@ import { ChainlinkSource, RedstoneSource, BandSource, ReflectorSource } from './
 import { PriceAggregator } from './price-aggregation/aggregator';
 import { anomalyDetector } from './price-aggregation/anomaly-detector';
 import { driftDetector } from './price-aggregation/drift-detector';
-import { AggregatedPrice, type OracleSourceName } from './infrastructure/types';
+import { AggregatedPrice, NormalizedPrice, type OracleSourceName } from './infrastructure/types';
 import { ContractPublisher } from './contract-publishing/publisher';
 import { appendHistoricalPrice } from './persistence/history';
 import { appendUptimeSnapshot } from './persistence/uptime-history';
@@ -34,6 +34,8 @@ import {
   regionPeersReporting,
   brownoutTierGauge,
   brownoutShedTotal,
+  oracleSourceFetchesTotal,
+  oracleAggregateContributionsTotal,
 } from './observability/metrics';
 import { DatabaseClient } from './persistence/database';
 import { BaseSource } from './oracle-sources/base';
@@ -48,6 +50,8 @@ import { WebSocketServer } from './infrastructure/ws-server';
 import { HealthServer } from './observability/health-server';
 import { GracefulShutdownCoordinator, type ShutdownHooks } from './infrastructure/shutdown';
 import AlertManager from './observability/alert-manager';
+import { SourceBiasTracker } from './price-aggregation/source-bias';
+import { PriceUpdateCounters } from './observability/price-update-counters';
 import { sourceCircuitBreaker } from './price-aggregation/source-circuit-breaker';
 import { eventBus } from './domain-events';
 import { decryptSecret } from './infrastructure/crypto';
@@ -67,13 +71,25 @@ import {
 // In-process counters surfaced as structured log lines; the API /metrics
 // endpoint (prom-client) collects the canonical Prometheus metrics.
 const internalCounters = {
-  priceUpdates: new Map<string, number>(),
   anomalies: new Map<string, number>(),
 };
 
-function incPriceUpdate(asset: string, source: string): void {
-  const key = `${asset}:${source}`;
-  internalCounters.priceUpdates.set(key, (internalCounters.priceUpdates.get(key) ?? 0) + 1);
+// #1094 — a fetched price and an aggregate contribution are different
+// events; they are counted in separate series so a contributing source is
+// not counted twice per poll round.
+const priceUpdateCounters = new PriceUpdateCounters();
+
+function incSourceFetch(asset: string, source: string): void {
+  priceUpdateCounters.recordFetch(asset, source);
+  oracleSourceFetchesTotal.inc({ asset, source });
+}
+
+function incAggregateContributions(asset: string, sources: Iterable<string>): void {
+  const unique = Array.from(new Set(sources));
+  priceUpdateCounters.recordContributions(asset, unique);
+  for (const source of unique) {
+    oracleAggregateContributionsTotal.inc({ asset, source });
+  }
 }
 
 function incAnomaly(asset: string, method: string): void {
@@ -121,7 +137,11 @@ try {
 }
 
 const aggregator = new PriceAggregator(undefined, process.env.VOLATILITY_FRESHNESS_POLICY
-  ? JSON.parse(process.env.VOLATILITY_FRESHNESS_POLICY) : undefined);
+  ? JSON.parse(process.env.VOLATILITY_FRESHNESS_POLICY) : undefined, {
+  // #1091 — a source whose fetch circuit is open is unavailable: its last
+  // price must not contribute or count towards confidence/degradation.
+  isSourceCircuitOpen: (source) => sourceCircuitBreaker.getStatus(source).state === 'OPEN',
+});
 const fileArchival = new FileArchivalService();
 const regionReplicator = new RegionPriceReplicator();
 const regionQuarantine = new RegionQuarantineManager();
@@ -182,7 +202,7 @@ async function poll(): Promise<AggregatedPrice[]> {
   }
 
   const sources: BaseSource[] = pollSources;
-  const sourcePricesByAsset: Map<string, { source: string; price: string }[]> = new Map();
+  const sourcePricesByAsset: Map<string, NormalizedPrice[]> = new Map();
   const sourceFetchStarted = performance.now();
 
   // Issue #736 — only poll the feeds assigned to this deployment's cell. A
@@ -206,10 +226,12 @@ async function poll(): Promise<AggregatedPrice[]> {
       });
 
       aggregator.updateSourcePrice(price);
-      incPriceUpdate(price.asset, price.source);
+      incSourceFetch(price.asset, price.source);
 
       const list = sourcePricesByAsset.get(price.asset) || [];
-      list.push({ source: price.source, price: price.price.toString() });
+      // Keep decimals with the price: cross-source comparisons must
+      // normalize scales first (#1092, #1093).
+      list.push(price);
       sourcePricesByAsset.set(price.asset, list);
 
       // Issue #741 — history persistence is non-critical; shed under reduced/minimal.
@@ -263,7 +285,9 @@ async function poll(): Promise<AggregatedPrice[]> {
   pipelineStageLatencyMs.observe({ stage: 'source_fetch', status: 'ok' }, performance.now() - sourceFetchStarted);
 
   const aggregationStarted = performance.now();
-  const aggregated = aggregator.getAllPrices();
+  // #1091 — prune assets removed from config/cell assignment and source
+  // prices past the hard maximum age before aggregating this round.
+  const aggregated = aggregator.getAllPrices(cellAssets);
   for (const asset of cellAssets) {
     for (const price of aggregator.getSourcePricesForAsset(asset)) recordProviderFreshness(price);
     const price = aggregated.find((candidate) => candidate.asset === asset);
@@ -294,9 +318,7 @@ async function poll(): Promise<AggregatedPrice[]> {
     }));
     logger.info(`Aggregated ${ap.asset}: ~$${usdPrice} (sources: ${ap.sources.join(', ')}, confidence: ${(ap.confidence * 100).toFixed(0)}%)`, { health: healthStatuses });
 
-    for (const src of ap.sources) {
-      incPriceUpdate(ap.asset, src);
-    }
+    incAggregateContributions(ap.asset, ap.sources);
 
     const participation: Record<string, number> = {};
     for (const src of allSourceNames) {
@@ -360,10 +382,9 @@ async function poll(): Promise<AggregatedPrice[]> {
     const sourcePrices = sourcePricesByAsset.get(ap.asset);
     if (sourcePrices && brownoutPolicy.isFeatureEnabled('source_disagreement_alerts')) {
       await alertManager.checkSourceDisagreement(ap.asset, sourcePrices);
-      const parsed = sourcePrices.map((entry) => ({ source: entry.source, price: Number(entry.price) }));
-      for (const entry of parsed) {
-        const estimate = sourceBiasTracker.observe(ap.asset, entry.source, entry.price,
-          parsed.filter((peer) => peer.source !== entry.source).map((peer) => peer.price));
+      for (const entry of sourcePrices) {
+        const estimate = sourceBiasTracker.observe(ap.asset, entry,
+          sourcePrices.filter((peer) => peer.source !== entry.source));
         if (estimate?.significant) await alertManager.reportSourceBias(ap.asset, entry.source, estimate);
       }
     } else if (sourcePrices) {
