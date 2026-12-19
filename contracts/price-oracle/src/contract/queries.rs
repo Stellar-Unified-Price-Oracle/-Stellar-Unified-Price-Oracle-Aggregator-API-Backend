@@ -4,7 +4,10 @@ use soroban_sdk::{Address, Env, String, Vec};
 
 use crate::errors::OracleError;
 use crate::storage;
-use crate::types::{AssetPrice, PriceDataPoint, PriceEvidence, PriceSnapshot, SourceReputation};
+use crate::types::{
+    AggregationMethod, AssetPrice, FeedCatalogCommitment, PriceDataPoint, PriceEvidence,
+    PriceSnapshot, SourceReputation, EVIDENCE_VERSION, SNAPSHOT_VERSION,
+};
 
 use crate::utils;
 
@@ -63,13 +66,22 @@ pub(crate) fn get_price_snapshot(
 
     let policy_version = storage::get_policy_version(env);
 
+    let (price_usd, _status) = utils::calculate_usd_price_detailed(
+        env,
+        &data_point.asset,
+        data_point.price,
+        data_point.decimals,
+    );
     Ok(Some(PriceSnapshot {
         asset: data_point.asset,
         price: data_point.price,
         decimals: data_point.decimals,
-        timestamp: data_point.timestamp,
+        price_usd,
+        submission_timestamp: data_point.timestamp,
         observation_timestamp: env.ledger().timestamp(),
         policy_version,
+        snapshot_version: SNAPSHOT_VERSION,
+        evidence_hash: None,
     }))
 }
 
@@ -78,6 +90,7 @@ pub(crate) fn get_price_snapshot(
 /// Returns `Ok(None)` when no price has been published for `asset`.
 pub(crate) fn get_price_evidence(
     env: &Env,
+    _caller: &Address,
     asset: &String,
 ) -> Result<Option<PriceEvidence>, OracleError> {
     let data_point = match storage::get_latest_price(env, asset) {
@@ -86,11 +99,18 @@ pub(crate) fn get_price_evidence(
     };
 
     Ok(Some(PriceEvidence {
+        evidence_version: EVIDENCE_VERSION,
+        policy_version: storage::get_policy_version(env),
+        sources: Vec::from_array(env, [data_point.source.clone()]),
+        num_submissions: 1,
+        aggregation: AggregationMethod::Single,
+        merkle_root: None,
+        batch_nonce: None,
+        attestation_hash: None,
         asset: data_point.asset,
         price: data_point.price,
         decimals: data_point.decimals,
         timestamp: data_point.timestamp,
-        policy_version: storage::get_policy_version(env),
     }))
 }
 
@@ -100,26 +120,18 @@ pub(crate) fn get_price_evidence(
 /// and policy version, `Ok(false)` when it is stale or does not match, and
 /// `Err(OracleError::InvalidEvidence)` when the evidence is malformed (e.g.
 /// it names a different asset than the one being verified).
-pub(crate) fn verify_price_evidence(
-    env: &Env,
-    asset: &String,
-    evidence: &PriceEvidence,
-) -> Result<bool, OracleError> {
-    if evidence.asset != *asset {
-        return Err(OracleError::InvalidEvidence);
+pub(crate) fn verify_price_evidence(env: &Env, evidence: &PriceEvidence) -> bool {
+    if evidence.evidence_version != EVIDENCE_VERSION {
+        return false;
     }
-
-    let data_point = match storage::get_latest_price(env, asset) {
+    let data_point = match storage::get_latest_price(env, &evidence.asset) {
         Some(dp) => dp,
-        None => return Ok(false),
+        None => return false,
     };
-
-    let policy_version = storage::get_policy_version(env);
-
-    Ok(evidence.price == data_point.price
+    evidence.price == data_point.price
         && evidence.decimals == data_point.decimals
         && evidence.timestamp == data_point.timestamp
-        && evidence.policy_version == policy_version)
+        && evidence.policy_version == storage::get_policy_version(env)
 }
 
 // Issue #561 — the whitelist is a fee-exempt consumer allowlist.
@@ -145,14 +157,21 @@ pub(crate) fn get_price(
     let num_sources = storage::get_source_count(env);
     let is_trusted = storage::is_trusted_asset(env, asset);
 
-    let price_usd =
-        utils::calculate_usd_price(env, &data_point.asset, data_point.price, data_point.decimals);
+    let quote = storage::get_feed_quote(env, &data_point.asset);
+    let (price_usd, price_usd_status) = utils::calculate_usd_price_detailed(
+        env,
+        &data_point.asset,
+        data_point.price,
+        data_point.decimals,
+    );
 
     Ok(Some(AssetPrice {
         asset: data_point.asset,
         price: data_point.price,
         decimals: data_point.decimals,
+        quote,
         price_usd,
+        price_usd_status,
         timestamp: data_point.timestamp,
         source: data_point.source,
         num_sources,
@@ -179,22 +198,13 @@ pub(crate) fn is_whitelisted(env: &Env, addr: &Address) -> bool {
 pub(crate) const MAX_HISTORY_LIMIT: u32 = storage::MAX_HISTORY_LEN;
 
 pub(crate) fn get_price_history(env: &Env, asset: &String, limit: u32) -> Vec<PriceDataPoint> {
+    // Chronological (oldest first); reads only `limit` ring slots (#1071).
     let effective = if limit == 0 || limit > MAX_HISTORY_LIMIT {
         MAX_HISTORY_LIMIT
     } else {
         limit
     };
-
-    let all_history = storage::get_price_history(env, asset);
-    let len = all_history.len();
-    let start = if len > effective { len - effective } else { 0 };
-    let mut result: Vec<PriceDataPoint> = Vec::new(env);
-    for i in start..len {
-        if let Some(dp) = all_history.get(i) {
-            result.push_back(dp);
-        }
-    }
-    result
+    storage::get_price_history_limited(env, asset, effective)
 }
 
 // Issue #571 — time-bounded history query.

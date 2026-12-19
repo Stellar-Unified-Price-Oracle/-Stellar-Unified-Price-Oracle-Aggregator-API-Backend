@@ -39,7 +39,14 @@ pub const LEAF_DOMAIN_TAG: u8 = 0x00;
 /// Domain separation tag for internal node hashes.
 pub const NODE_DOMAIN_TAG: u8 = 0x01;
 
-fn string_to_bytes(env: &Env, s: &String) -> Bytes {
+pub fn validate_string_len(s: &String) -> Result<(), OracleError> {
+    if s.len() as usize > MAX_STRING_LEN {
+        return Err(OracleError::AssetNameTooLong);
+    }
+    Ok(())
+}
+
+fn string_to_bytes(env: &Env, s: &String) -> Result<Bytes, OracleError> {
     let len = s.len() as usize;
     if len > MAX_STRING_LEN {
         return Err(OracleError::AssetNameTooLong);
@@ -64,14 +71,14 @@ fn string_to_bytes(env: &Env, s: &String) -> Bytes {
 /// A 0x00 domain tag prefix distinguishes leaf hashes from internal node hashes (Issue #566).
 /// A 0x00 separator after the asset string prevents length-extension attacks
 /// where two different (asset, rest) pairs could produce the same byte sequence.
-pub fn hash_leaf(env: &Env, entry: &BatchPriceEntry) -> Bytes {
+pub fn hash_leaf(env: &Env, entry: &BatchPriceEntry) -> Result<Bytes, OracleError> {
     let mut buf = Bytes::new(env);
 
     // Leaf domain separation tag (Issue #566)
     buf.push_back(LEAF_DOMAIN_TAG);
 
     // Asset string bytes
-    buf.append(&string_to_bytes(env, &entry.asset));
+    buf.append(&string_to_bytes(env, &entry.asset)?);
     // Separator
     buf.push_back(0x00);
     let price_bytes = entry.price.to_be_bytes();

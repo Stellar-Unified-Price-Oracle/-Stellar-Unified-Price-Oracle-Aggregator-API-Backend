@@ -28,7 +28,7 @@ pub(crate) fn submit_price(
     }
     // Issue #731 - selective pause: only the single-submission path and the
     // targeted feed are blocked; batch submission and other feeds stay writable.
-    if storage::is_write_path_paused(env, storage::WritePath::SubmitPrice)
+    if storage::is_write_path_paused(env, &storage::WritePath::SubmitPrice.key(env))
         || storage::is_feed_paused(env, asset)
     {
         return Err(OracleError::ContractPaused);
@@ -108,7 +108,7 @@ pub(crate) fn submit_batch(
     // Per-feed pauses are enforced at apply time, so committing a root that
     // covers a paused feed is still allowed (entries for that feed are rejected
     // in apply_batch_entry).
-    if storage::is_write_path_paused(env, storage::WritePath::SubmitBatch) {
+    if storage::is_write_path_paused(env, &storage::WritePath::SubmitBatch.key(env)) {
         return Err(OracleError::ContractPaused);
     }
 
@@ -120,6 +120,10 @@ pub(crate) fn submit_batch(
     }
     if batch_size == 0 {
         return Err(OracleError::InvalidMerkleProof);
+    }
+    // Issue #1072 — cap batch size so the applied-leaf bitmap stays bounded.
+    if batch_size > storage::MAX_BATCH_SIZE {
+        return Err(OracleError::BatchTooLarge);
     }
     if nonce != storage::get_batch_nonce(env) {
         return Err(OracleError::BatchNonceMismatch);
@@ -157,7 +161,7 @@ pub(crate) fn apply_batch_entry(
     }
     // Issue #731 - selective pause: only the batch-apply path and the targeted
     // feed are blocked; other feeds and the single-submission path stay writable.
-    if storage::is_write_path_paused(env, storage::WritePath::ApplyBatchEntry)
+    if storage::is_write_path_paused(env, &storage::WritePath::ApplyBatchEntry.key(env))
         || storage::is_feed_paused(env, &entry.asset)
     {
         return Err(OracleError::ContractPaused);
@@ -183,7 +187,7 @@ pub(crate) fn apply_batch_entry(
         }
     }
 
-    if !merkle::verify_proof(env, entry, proof.leaf_index, &proof.siblings, &root) {
+    if !merkle::verify_proof(env, entry, proof.leaf_index, batch_size, &proof.siblings, &root)? {
         return Err(OracleError::InvalidMerkleProof);
     }
 

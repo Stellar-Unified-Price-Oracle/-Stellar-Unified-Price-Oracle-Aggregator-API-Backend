@@ -33,7 +33,7 @@ mod tests_ring_buffer_history {
             client.submit_price(
                 &oracle,
                 &asset,
-                &(100_000_000 + i as i128)i128,
+                &(100_000_000i128 + i as i128),
                 &7u32,
                 &(base_time + i as u64),
             );
@@ -62,14 +62,14 @@ mod tests_ring_buffer_history {
             client.submit_price(
                 &oracle,
                 &asset,
-                &(100_000_000 + i as i128)i128,
+                &(100_000_000i128 + i as i128),
                 &8u32,
                 &(base_time + i as u64),
             );
         }
 
         let history = client.get_price_history(&asset, &(max_history as u32 + 10));
-        assert_eq!(history.len(), max_history);
+        assert_eq!(history.len(), max_history as u32);
 
         // Verify chronological order
         for i in 0..(history.len() - 1) {
@@ -91,7 +91,7 @@ mod tests_ring_buffer_history {
             client.submit_price(
                 &oracle,
                 &asset,
-                &(50_000_000 + i as i128)i128,
+                &(50_000_000i128 + i as i128),
                 &18u32,
                 &(base_time + i as u64),
             );
@@ -100,14 +100,14 @@ mod tests_ring_buffer_history {
         let history = client.get_price_history(&asset, &((max_history + 10) as u32));
 
         // Should only have MAX_HISTORY_LEN entries
-        assert_eq!(history.len(), max_history);
+        assert_eq!(history.len(), max_history as u32);
 
         // Oldest entries should be dropped (first 5)
         let first_entry = history.get(0).expect("should have entry");
         assert_eq!(first_entry.price, 50_000_000 + 5 as i128, "oldest 5 should be dropped");
 
         // Last entries should be the newest
-        let last_entry = history.get(max_history - 1).expect("should have entry");
+        let last_entry = history.get(max_history as u32 - 1).expect("should have entry");
         assert_eq!(
             last_entry.price,
             50_000_000 + (max_history + 4) as i128,
@@ -126,7 +126,7 @@ mod tests_ring_buffer_history {
             client.submit_price(
                 &oracle,
                 &asset,
-                &(100_000_000 + i as i128)i128,
+                &(100_000_000i128 + i as i128),
                 &6u32,
                 &(base_time + i as u64),
             );
@@ -156,7 +156,7 @@ mod tests_ring_buffer_history {
             client.submit_price(
                 &oracle,
                 &asset,
-                &(40_000_000 + i as i128)i128,
+                &(40_000_000i128 + i as i128),
                 &2u32,
                 &(base_time + i as u64),
             );
@@ -185,7 +185,7 @@ mod tests_ring_buffer_history {
             client.submit_price(
                 &oracle,
                 &asset,
-                &(100_000_000 + i as i128)i128,
+                &(100_000_000i128 + i as i128),
                 &7u32,
                 &(base_time + i as u64),
             );
@@ -218,7 +218,7 @@ mod tests_ring_buffer_history {
             client.submit_price(
                 &oracle,
                 &asset1,
-                &(100_000_000 + i as i128)i128,
+                &(100_000_000i128 + i as i128),
                 &7u32,
                 &(1000u64 + i as u64),
             );
@@ -229,7 +229,7 @@ mod tests_ring_buffer_history {
             client.submit_price(
                 &oracle,
                 &asset1,
-                &(100_000_000 + (max_history - 5 + i) as i128)i128,
+                &(100_000_000i128 + (max_history - 5 + i) as i128),
                 &7u32,
                 &(1000u64 + (max_history - 5 + i) as u64),
             );
@@ -240,7 +240,7 @@ mod tests_ring_buffer_history {
             client.submit_price(
                 &oracle,
                 &asset2,
-                &(50_000_000 + i as i128)i128,
+                &(50_000_000i128 + i as i128),
                 &8u32,
                 &(2000u64 + i as u64),
             );

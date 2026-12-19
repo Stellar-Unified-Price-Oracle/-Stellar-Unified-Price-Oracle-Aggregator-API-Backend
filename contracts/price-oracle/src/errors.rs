@@ -67,4 +67,19 @@ pub enum OracleError {
     EvidenceMissing = 48,
     // Issue #726 — stable contract read snapshot
     SnapshotUnavailable = 49,
+    InvalidCatalogVersion = 50,
+    FeeTokenNotConfigured = 51,
+    NotWhitelisted = 52,
+    InvalidEvidence = 53,
+    ProposalCancelledError = 54,
+    InsufficientSigners = 55,
+    TooManySigners = 56,
+    DuplicateSigner = 57,
+    UnsupportedProposalAction = 58,
+    AssetNameTooLong = 59,
+    BatchIndexOutOfRange = 60,
+    // Issue #1072 — batch_size above the bitmap bound
+    BatchTooLarge = 61,
+    // Issue #1074 — empty/oversized quote currency
+    InvalidQuoteCurrency = 62,
 }

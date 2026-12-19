@@ -435,4 +435,83 @@ impl PriceOracleContract {
     pub fn get_feed_catalog_version(env: Env) -> u32 {
         queries::get_feed_catalog_version(&env)
     }
+
+    // ── Issue #1074 — explicit per-feed quote currency ─────────────────────
+
+    pub fn set_feed_quote(
+        env: Env,
+        admin: Address,
+        asset: String,
+        quote: String,
+    ) -> Result<(), OracleError> {
+        admin::set_feed_quote(&env, &admin, &asset, &quote)
+    }
+
+    pub fn get_feed_quote(env: Env, asset: String) -> String {
+        crate::storage::get_feed_quote(&env, &asset)
+    }
+
+    // ── Issue #1073 — eager storage migration ──────────────────────────────
+
+    pub fn migrate_storage(
+        env: Env,
+        admin: Address,
+        assets: Vec<String>,
+        sources: Vec<Address>,
+        batch_nonces: Vec<u64>,
+    ) -> Result<u32, OracleError> {
+        admin::migrate_storage(&env, &admin, &assets, &sources, &batch_nonces)
+    }
+
+    pub fn get_policy_version(env: Env) -> u32 {
+        crate::storage::get_policy_version(&env)
+    }
+
+    pub fn set_policy_version(
+        env: Env,
+        admin: Address,
+        version: u32,
+    ) -> Result<(), OracleError> {
+        admin::set_policy_version(&env, &admin, version)
+    }
+
+    // ── Issue #731 — selective pause ───────────────────────────────────────
+
+    pub fn pause_feed(
+        env: Env,
+        admin: Address,
+        asset: String,
+        reason: String,
+    ) -> Result<(), OracleError> {
+        admin::pause_feed(&env, &admin, &asset, &reason)
+    }
+
+    pub fn unpause_feed(env: Env, admin: Address, asset: String) -> Result<(), OracleError> {
+        admin::unpause_feed(&env, &admin, &asset)
+    }
+
+    pub fn is_feed_paused(env: Env, asset: String) -> bool {
+        crate::storage::is_feed_paused(&env, &asset)
+    }
+
+    pub fn pause_write_path(
+        env: Env,
+        admin: Address,
+        path: String,
+        reason: String,
+    ) -> Result<(), OracleError> {
+        admin::pause_write_path(&env, &admin, &path, &reason)
+    }
+
+    pub fn unpause_write_path(
+        env: Env,
+        admin: Address,
+        path: String,
+    ) -> Result<(), OracleError> {
+        admin::unpause_write_path(&env, &admin, &path)
+    }
+
+    pub fn is_write_path_paused(env: Env, path: String) -> bool {
+        crate::storage::is_write_path_paused(&env, &path)
+    }
 }

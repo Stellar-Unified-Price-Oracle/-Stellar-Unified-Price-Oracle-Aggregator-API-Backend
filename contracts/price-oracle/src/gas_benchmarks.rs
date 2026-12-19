@@ -139,7 +139,7 @@ mod bench {
         client.submit_price(&oracle, &asset, &100_000_000i128, &7u32, &0u64);
 
         env.cost_estimate().budget().reset_default();
-        let _ = client.get_price(&asset);
+        let _ = client.get_price(&oracle, &asset);
         print_budget("get_price", &env);
     }
 
@@ -147,11 +147,11 @@ mod bench {
 
     #[test]
     fn bench_get_price_not_found() {
-        let (env, client, _admin, _oracle) = setup();
+        let (env, client, _admin, oracle) = setup();
         let asset = String::from_str(&env, "NONEXISTENT");
 
         env.cost_estimate().budget().reset_default();
-        let _ = client.get_price(&asset);
+        let _ = client.get_price(&oracle, &asset);
         print_budget("get_price (not found)", &env);
     }
 
@@ -247,7 +247,7 @@ mod bench {
         let root = Bytes::from_array(&env, &[7u8; 32]);
 
         env.cost_estimate().budget().reset_default();
-        client.submit_batch(&oracle, &0u64, &root);
+        client.submit_batch(&oracle, &0u64, &root, &1u32);
         print_budget("submit_batch (commit root)", &env);
     }
 
@@ -378,20 +378,20 @@ mod bench {
         };
 
         let mut leaves = Vec::new(&env);
-        leaves.push_back(crate::merkle::hash_leaf(&env, &entry));
+        leaves.push_back(crate::merkle::hash_leaf(&env, &entry).unwrap());
 
         // Build a simple tree for this entry
-        let root = crate::merkle::hash_leaf(&env, &entry);
+        let root = crate::merkle::hash_leaf(&env, &entry).unwrap();
         let proof = crate::types::MerkleProof {
             leaf_index: 0,
             siblings: Vec::new(&env),
         };
 
         // Submit batch root first
-        client.submit_batch(&oracle, &0u64, &root);
+        client.submit_batch(&oracle, &0u64, &root, &1u32);
 
         env.cost_estimate().budget().reset_default();
-        let _ = client.try_apply_batch_entry(&oracle, &root, &entry, &proof, &0u32);
+        let _ = client.try_apply_batch_entry(&0u64, &entry, &proof);
 
         let budget = env.cost_estimate().budget();
         let cpu = budget.cpu_instruction_cost();
@@ -414,7 +414,7 @@ mod bench {
         client.submit_price(&oracle, &asset, &100_000_000i128, &7u32, &0u64);
 
         env.cost_estimate().budget().reset_default();
-        let _ = client.get_price(&asset);
+        let _ = client.get_price(&oracle, &asset);
 
         let budget = env.cost_estimate().budget();
         let cpu = budget.cpu_instruction_cost();
@@ -678,5 +678,91 @@ mod bench {
             mem,
             MAX_SUBMIT_MEM_BYTES,
         );
+    }
+
+    // ── Issues #1071/#1072 — O(1) history append and leaf marking ──────────
+    //
+    // Before (full-vector history rewrite / O(n) applied-leaf Vec scan in
+    // instance storage) instruction counts could not be recorded from this
+    // tree: the pre-fix lib test target did not compile (399 errors), so
+    // there is no honest "before" number to quote. After counts measured
+    // 2026-12-19 (soroban-sdk 27.0.6 test env): direct ring append
+    // cpu_instructions 97,928 after 10 submissions, 168,174 after 100,
+    // 159,459 after 150 and 168,174 after 200 (plateau past capacity);
+    // mark_batch_leaf_applied with 500 leaves already applied: 152,031.
+    // Full submit_price also carries auth/reputation/latest-price writes
+    // and test-env footprint accounting, so the direct append bench is the
+    // O(1) evidence for the history write itself.
+
+    #[test]
+    fn bench_history_append_at_cap_vs_warm() {
+        // Append cost must plateau once the ring is full: each append is
+        // one slot + meta write regardless of total submissions.
+        let (env, client, _admin, oracle) = setup();
+        let asset = String::from_str(&env, "ETH");
+        let mut submitted = 0u64;
+        for target in [10u64, 50, 100, 150, 200] {
+            while submitted < target {
+                client.submit_price(&oracle, &asset, &(submitted as i128 * 1_000), &18u32, &submitted);
+                submitted += 1;
+            }
+            env.cost_estimate().budget().reset_default();
+            client.submit_price(&oracle, &asset, &999_999i128, &18u32, &submitted);
+            submitted += 1;
+            print_budget(&std::format!("submit_price append (after {target} submissions, ring)"), &env);
+        }
+    }
+
+
+    #[test]
+    fn bench_ring_append_direct() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register(PriceOracleContract, ());
+        let asset = String::from_str(&env, "ETH");
+        let source = Address::generate(&env);
+        env.as_contract(&contract_id, || {
+            let mut submitted = 0u64;
+            for target in [10u64, 50, 100, 150, 200] {
+                while submitted < target {
+                    let dp = crate::types::PriceDataPoint {
+                        asset: asset.clone(), price: submitted as i128, decimals: 18,
+                        timestamp: submitted, source: source.clone(),
+                    };
+                    crate::storage::append_price_history(&env, &asset, &dp);
+                    submitted += 1;
+                }
+                let dp = crate::types::PriceDataPoint {
+                    asset: asset.clone(), price: 999, decimals: 18,
+                    timestamp: submitted, source: source.clone(),
+                };
+                env.cost_estimate().budget().reset_default();
+                crate::storage::append_price_history(&env, &asset, &dp);
+                submitted += 1;
+                print_budget(&std::format!("ring append direct (after {target})"), &env);
+            }
+        });
+    }
+
+    #[test]
+    fn bench_mark_batch_leaf_bitmap() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register(PriceOracleContract, ());
+        let client = PriceOracleContractClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        let oracle = Address::generate(&env);
+        client.initialize(&admin);
+        client.add_oracle_source(&admin, &oracle, &String::from_str(&env, "Chainlink"));
+        let root = Bytes::from_array(&env, &[7u8; 32]);
+        client.submit_batch(&oracle, &0u64, &root, &1024u32);
+        env.as_contract(&contract_id, || {
+            for leaf in 0..500u32 {
+                crate::storage::mark_batch_leaf_applied(&env, 0, leaf).unwrap();
+            }
+            env.cost_estimate().budget().reset_default();
+            crate::storage::mark_batch_leaf_applied(&env, 0, 500).unwrap();
+        });
+        print_budget("mark_batch_leaf_applied (500 already applied, bitmap)", &env);
     }
 }

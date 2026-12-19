@@ -9,13 +9,14 @@
 //           explicit `admin` parameter, call storage::verify_admin, and
 //           return Result<(), OracleError> so rejection surfaces an error code.
 
-use soroban_sdk::{token, Address, BytesN, Env, String};
+use soroban_sdk::{token, Address, BytesN, Env, String, Symbol, Vec};
 
 use crate::errors::OracleError;
 use crate::events::{
     AdminTransferAccepted, AdminTransferCancelled, AdminTransferProposed, DeviationThresholdSet,
-    FeedPaused, FeedUnpaused, ReputationReset, SourceAdded, SourceRemoved, StakeTreasurySet,
-    TrustedAssetSet, WritePathPaused, WritePathUnpaused,
+    FeedCatalogCommitted, FeedPaused, FeedUnpaused, FeesWithdrawn, QueryFeeSet, ReputationReset,
+    SourceAdded, SourceRemoved, StakeTreasurySet, TrustedAssetSet, WhitelistUpdated,
+    WritePathPaused, WritePathUnpaused,
 };
 use crate::storage;
 use crate::types::FeedCatalogCommitment;
@@ -346,11 +347,11 @@ pub(crate) fn pause_feed(
     admin.require_auth();
     storage::verify_admin(env, admin)?;
     storage::set_feed_paused(env, asset, true);
+    let _ = reason;
     FeedPaused {
-        admin: admin.clone(),
         asset: asset.clone(),
-        reason: reason.clone(),
-        timestamp: env.ledger().timestamp(),
+        signer: admin.clone(),
+        reason: Symbol::new(env, "paused"),
     }
     .publish(env);
     Ok(())
@@ -368,9 +369,9 @@ pub(crate) fn unpause_feed(
     storage::verify_admin(env, admin)?;
     storage::set_feed_paused(env, asset, false);
     FeedUnpaused {
-        admin: admin.clone(),
         asset: asset.clone(),
-        timestamp: env.ledger().timestamp(),
+        signer: admin.clone(),
+        paused_at: env.ledger().timestamp(),
     }
     .publish(env);
     Ok(())
@@ -387,11 +388,11 @@ pub(crate) fn pause_write_path(
     admin.require_auth();
     storage::verify_admin(env, admin)?;
     storage::set_write_path_paused(env, path, true);
+    let _ = reason;
     WritePathPaused {
-        admin: admin.clone(),
-        path: path.clone(),
-        reason: reason.clone(),
-        timestamp: env.ledger().timestamp(),
+        path: Symbol::new(env, "write_path"),
+        signer: admin.clone(),
+        reason: Symbol::new(env, "paused"),
     }
     .publish(env);
     Ok(())
@@ -408,10 +409,85 @@ pub(crate) fn unpause_write_path(
     storage::verify_admin(env, admin)?;
     storage::set_write_path_paused(env, path, false);
     WritePathUnpaused {
-        admin: admin.clone(),
-        path: path.clone(),
+        path: Symbol::new(env, "write_path"),
+        signer: admin.clone(),
+        paused_at: env.ledger().timestamp(),
+    }
+    .publish(env);
+    Ok(())
+}
+
+// ── Feed catalog commitment / quote / migration / policy ─────────────────────
+
+pub(crate) fn commit_feed_catalog(
+    env: &Env,
+    admin: &Address,
+    version: u32,
+    catalog_hash: &BytesN<32>,
+) -> Result<(), OracleError> {
+    admin.require_auth();
+    storage::verify_admin(env, admin)?;
+    if version == 0 {
+        return Err(OracleError::InvalidCatalogVersion);
+    }
+    if let Some(existing) = storage::get_feed_catalog_commitment(env) {
+        if version <= existing.version {
+            return Err(OracleError::InvalidCatalogVersion);
+        }
+    }
+    let commitment = FeedCatalogCommitment {
+        version,
+        catalog_hash: catalog_hash.clone(),
+        updated_at: env.ledger().timestamp(),
+        publisher: admin.clone(),
+    };
+    storage::set_feed_catalog_commitment(env, &commitment);
+    FeedCatalogCommitted {
+        publisher: admin.clone(),
+        version,
+        catalog_hash: catalog_hash.clone(),
         timestamp: env.ledger().timestamp(),
     }
     .publish(env);
+    Ok(())
+}
+
+/// Issue #1074 — set a feed's explicit quote currency (e.g. "USD", "XLM").
+pub(crate) fn set_feed_quote(
+    env: &Env,
+    admin: &Address,
+    asset: &String,
+    quote: &String,
+) -> Result<(), OracleError> {
+    admin.require_auth();
+    storage::verify_admin(env, admin)?;
+    if quote.is_empty() || quote.len() > 16 {
+        return Err(OracleError::InvalidQuoteCurrency);
+    }
+    storage::set_feed_quote(env, asset, quote);
+    Ok(())
+}
+
+/// Issue #1073 — eagerly migrate legacy instance entries for bounded lists.
+pub(crate) fn migrate_storage(
+    env: &Env,
+    admin: &Address,
+    assets: &Vec<String>,
+    sources: &Vec<Address>,
+    batch_nonces: &Vec<u64>,
+) -> Result<u32, OracleError> {
+    admin.require_auth();
+    storage::verify_admin(env, admin)?;
+    Ok(storage::migrate_legacy_state(env, assets, sources, batch_nonces))
+}
+
+pub(crate) fn set_policy_version(
+    env: &Env,
+    admin: &Address,
+    version: u32,
+) -> Result<(), OracleError> {
+    admin.require_auth();
+    storage::verify_admin(env, admin)?;
+    storage::set_policy_version(env, version);
     Ok(())
 }

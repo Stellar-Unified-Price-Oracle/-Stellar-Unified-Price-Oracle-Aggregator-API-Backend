@@ -12,7 +12,6 @@ mod governance;
 mod merkle;
 mod multisig;
 mod proxy;
-pub mod samples;
 pub mod storage;
 mod types;
 mod utils;
@@ -57,11 +56,11 @@ mod feed_catalog_test;
 mod upgrade_rehearsal_test;
 #[cfg(test)]
 mod price_arithmetic_vectors_test;
+#[cfg(test)]
+mod issue_1071_1074_test;
 
 pub use contract::PriceOracleContract;
 pub use governance::GovernanceContract;
 pub use multisig::MultiSigAdminContract;
 pub use proxy::ProxyContract;
-pub use types::{
-    AssetPrice, HybridSignature, PostQuantumAdminKey, PostQuantumScheme, PriceDataPoint,
-};
+pub use types::{AssetPrice, PriceDataPoint, UsdConversionStatus};

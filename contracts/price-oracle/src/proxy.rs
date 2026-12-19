@@ -10,7 +10,7 @@ use crate::storage;
 use crate::types::{
     AssetPrice, FeedCatalogCommitment, MultiSigConfig, PriceDataPoint, SourceReputation,
 };
-use crate::utils::{append_history, apply_reputation_decay, calculate_usd_price, deviation_exceeds, update_reputation, vec_contains_address};
+use crate::utils::{append_history, apply_reputation_decay, calculate_usd_price_detailed, deviation_exceeds, update_reputation, vec_contains_address};
 
 // Issue #375 — minimum delay between a queued WASM upgrade and its execution.
 const UPGRADE_TIMELOCK_SECS: u64 = 172_800; // 48 hours
@@ -392,16 +392,20 @@ impl ProxyContract {
         let num_sources = storage::get_source_count(&env);
         let is_trusted = storage::is_trusted_asset(&env, &asset);
 
+        let quote = storage::get_feed_quote(&env, &data_point.asset);
+        let (price_usd, price_usd_status) = calculate_usd_price_detailed(
+            &env,
+            &data_point.asset,
+            data_point.price,
+            data_point.decimals,
+        );
         Some(AssetPrice {
             asset: data_point.asset.clone(),
             price: data_point.price,
             decimals: data_point.decimals,
-            price_usd: calculate_usd_price(
-                &env,
-                &data_point.asset,
-                data_point.price,
-                data_point.decimals,
-            ),
+            quote,
+            price_usd,
+            price_usd_status,
             timestamp: data_point.timestamp,
             source: data_point.source,
             num_sources,
@@ -414,16 +418,12 @@ impl ProxyContract {
     }
 
     pub fn get_price_history(env: Env, asset: String, limit: u32) -> Vec<PriceDataPoint> {
-        let all_history = storage::get_price_history(&env, &asset);
-        let len = all_history.len();
-        let start = if len > limit { len - limit } else { 0 };
-        let mut result: Vec<PriceDataPoint> = Vec::new(&env);
-        for i in start..len {
-            if let Some(dp) = all_history.get(i) {
-                result.push_back(dp);
-            }
-        }
-        result
+        let effective = if limit == 0 || limit > storage::MAX_HISTORY_LEN {
+            storage::MAX_HISTORY_LEN
+        } else {
+            limit
+        };
+        storage::get_price_history_limited(&env, &asset, effective)
     }
 
     pub fn add_oracle_source(

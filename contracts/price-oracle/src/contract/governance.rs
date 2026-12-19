@@ -12,12 +12,12 @@ use soroban_sdk::{Address, Env, Symbol, Vec};
 use crate::errors::OracleError;
 use crate::events::{
     AdminTransferProposed, AssetDecimalsUpdated, DeviationThresholdSet, FeedCatalogCommitted,
-    GovernanceExecuted, Paused, ProposalApproved, ProposalCancelled, ProposalCreated,
-    ProposalExpired, ReputationReset, SignerAdded, SignerRemoved, SourceAdded, SourceRemoved,
-    StakeTreasurySet, ThresholdSet, Unpaused,
+    GovernanceExecuted, MultiSigCancelled, Paused, ProposalApproved,
+    ProposalCreated, ProposalExpired, ReputationReset, SignerAdded, SignerRemoved, SourceAdded,
+    SourceRemoved, StakeTreasurySet, ThresholdSet, TrustedAssetSet, Unpaused,
 };
 use crate::storage;
-use crate::types::{MultiSigConfig, MultiSigProposal, ProposalAction};
+use crate::types::{MultiSigConfig, MultiSigProposal, ProposalAction, MAX_SIGNERS, MIN_SIGNERS};
 use crate::utils;
 
 pub(crate) const PROPOSAL_EXPIRY_SECONDS: u64 = 604_800; // 7 days
@@ -159,46 +159,6 @@ pub(crate) fn approve_proposal(
     let action_sym = action_kind(env, &proposal.action);
     ProposalApproved {
         signer: signer.clone(),
-        proposal_id,
-        action: action_sym,
-    }
-    .publish(env);
-
-    Ok(())
-}
-
-pub(crate) fn cancel_proposal(
-    env: &Env,
-    caller: &Address,
-    proposal_id: u32,
-) -> Result<(), OracleError> {
-    caller.require_auth();
-
-    let mut proposal =
-        storage::get_multisig_proposal(env, proposal_id).ok_or(OracleError::ProposalNotFound)?;
-
-    if proposal.executed == 1 {
-        return Err(OracleError::ProposalAlreadyExecuted);
-    }
-    if proposal.executed == 2 {
-        return Err(OracleError::ProposalCancelled);
-    }
-    if proposal.executed == 3 {
-        return Err(OracleError::ProposalExpired);
-    }
-
-    let is_proposer = proposal.proposer == *caller;
-    let is_admin = storage::verify_admin(env, caller).is_ok();
-    if !is_proposer && !is_admin {
-        return Err(OracleError::AdminOnly);
-    }
-
-    proposal.executed = 2; // cancelled
-    storage::set_multisig_proposal(env, &proposal);
-
-    let action_sym = action_kind(env, &proposal.action);
-    ProposalCancelled {
-        caller: caller.clone(),
         proposal_id,
         action: action_sym,
     }
@@ -488,10 +448,12 @@ pub(crate) fn apply_proposal_action(
             }
             .publish(env);
         }
-        // #562 — validate the resulting config before writing it
         ProposalAction::AddSigner(new_signer) => {
             if let Some(mut config) = storage::get_multisig_config(env) {
                 if !utils::vec_contains_address(&config.signers, new_signer) {
+                    if config.signers.len() >= MAX_SIGNERS {
+                        return Err(OracleError::TooManySigners);
+                    }
                     config.signers.push_back(new_signer.clone());
                     storage::set_multisig_config(env, &config);
                     SignerAdded {
@@ -500,12 +462,6 @@ pub(crate) fn apply_proposal_action(
                     .publish(env);
                 }
             }
-            if config.signers.len() >= MAX_SIGNERS {
-                return Err(OracleError::TooManySigners);
-            }
-            config.signers.push_back(new_signer.clone());
-            // threshold remains valid: adding a signer cannot violate threshold <= len
-            storage::set_multisig_config(env, &config);
         }
         ProposalAction::RemoveSigner(signer_to_remove) => {
             if let Some(mut config) = storage::get_multisig_config(env) {
@@ -517,6 +473,9 @@ pub(crate) fn apply_proposal_action(
                         }
                     }
                 }
+                if new_signers.len() < MIN_SIGNERS || config.threshold > new_signers.len() {
+                    return Err(OracleError::InsufficientSigners);
+                }
                 config.signers = new_signers;
                 storage::set_multisig_config(env, &config);
                 SignerRemoved {
@@ -524,11 +483,12 @@ pub(crate) fn apply_proposal_action(
                 }
                 .publish(env);
             }
-            config.signers = new_signers;
-            storage::set_multisig_config(env, &config);
         }
         ProposalAction::SetThreshold(new_threshold) => {
             if let Some(mut config) = storage::get_multisig_config(env) {
+                if *new_threshold == 0 || *new_threshold > config.signers.len() {
+                    return Err(OracleError::InvalidThreshold);
+                }
                 config.threshold = *new_threshold;
                 storage::set_multisig_config(env, &config);
                 ThresholdSet {
@@ -536,8 +496,6 @@ pub(crate) fn apply_proposal_action(
                 }
                 .publish(env);
             }
-            config.threshold = *new_threshold;
-            storage::set_multisig_config(env, &config);
         }
         ProposalAction::Pause => {
             storage::set_paused(env, true);
@@ -603,10 +561,7 @@ pub(crate) fn apply_proposal_action(
             .publish(env);
         }
         // #563 — governance-token-path variants are hard failures here
-        ProposalAction::SetAdmin(_)
-        | ProposalAction::AddOracleSource(_, _)
-        | ProposalAction::RemoveOracleSource(_)
-        | ProposalAction::UpdateGovernanceConfig(_) => {
+        ProposalAction::UpdateGovernanceConfig(_) => {
             return Err(OracleError::UnsupportedProposalAction);
         }
     }
