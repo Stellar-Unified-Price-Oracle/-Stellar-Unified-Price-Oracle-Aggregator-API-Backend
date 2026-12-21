@@ -1,7 +1,10 @@
 use soroban_sdk::{Address, Bytes, BytesN, Env, String, Vec};
 
 use crate::errors::OracleError;
-use crate::types::{DataKey, FeedCatalogCommitment, GovernanceConfig, GovernanceProposal, MultiSigConfig, MultiSigProposal, PriceDataPoint, SourceReputation};
+use crate::types::{
+    BatchMeta, DataKey, FeedCatalogCommitment, GovernanceConfig, GovernanceProposal,
+    MultiSigConfig, MultiSigProposal, PriceDataPoint, SourceReputation,
+};
 
 // Maximum number of historical data points kept per asset.
 // Older entries beyond this cap are dropped on each write, keeping instance
@@ -117,6 +120,31 @@ pub fn is_write_path_paused(env: &Env, path: &String) -> bool {
 /// pause into account.
 pub fn is_write_path_blocked(env: &Env, path: &String) -> bool {
     is_paused(env) || is_write_path_paused(env, path)
+}
+
+/// Named write paths for selective pausing (Issue #731). The string form is
+/// what `set_write_path_paused` stores, so admin tooling and the typed
+/// checks in the submission path agree on the same keys.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WritePath {
+    SubmitPrice,
+    SubmitBatch,
+    ApplyBatchEntry,
+}
+
+impl WritePath {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            WritePath::SubmitPrice => "submit_price",
+            WritePath::SubmitBatch => "submit_batch",
+            WritePath::ApplyBatchEntry => "apply_batch_entry",
+        }
+    }
+}
+
+/// Typed selective-pause check used by the submission paths.
+pub fn is_typed_write_path_paused(env: &Env, path: WritePath) -> bool {
+    is_write_path_paused(env, &String::from_str(env, path.as_str()))
 }
 
 // ── Proxy / upgrade keys ──────────────────────────────────────────────────────
@@ -501,6 +529,9 @@ fn prune_batch_roots(env: &Env, current_nonce: u64) {
         env.storage()
             .instance()
             .remove(&DataKey::BatchSize(k));
+        env.storage()
+            .instance()
+            .remove(&DataKey::BatchMeta(k));
         env.storage()
             .instance()
             .remove(&DataKey::BatchAppliedLeaves(k));
@@ -896,3 +927,106 @@ pub fn set_feed_catalog_commitment(env: &Env, commitment: &FeedCatalogCommitment
         .set(&DataKey::FeedCatalogCommitment, commitment);
 }
 
+
+// ── Issue #1075 — batch committer binding ────────────────────────────────────
+
+pub fn set_batch_meta(env: &Env, nonce: u64, meta: &BatchMeta) {
+    env.storage()
+        .instance()
+        .set(&DataKey::BatchMeta(nonce), meta);
+}
+
+pub fn get_batch_meta(env: &Env, nonce: u64) -> Option<BatchMeta> {
+    env.storage().instance().get(&DataKey::BatchMeta(nonce))
+}
+
+// ── Issue #1078 — feed catalog decimals ──────────────────────────────────────
+
+/// Catalog decimals for a registered feed, set at registration and changed
+/// only through the governed `UpdateAssetDecimals` proposal.
+pub fn get_feed_decimals(env: &Env, asset: &String) -> Option<u32> {
+    env.storage()
+        .instance()
+        .get(&DataKey::FeedDecimals(asset.clone()))
+}
+
+pub fn set_feed_decimals(env: &Env, asset: &String, decimals: u32) {
+    env.storage()
+        .instance()
+        .set(&DataKey::FeedDecimals(asset.clone()), &decimals);
+}
+
+// ── Issue #1077 — per-feed deviation guard configuration ─────────────────────
+
+/// Default max age of the reference price for the deviation guard. A
+/// reference older than this no longer freezes the feed: the market may
+/// legitimately have moved beyond the threshold during the outage.
+pub const DEFAULT_DEVIATION_MAX_AGE_SECS: u64 = 3_600;
+
+pub fn set_feed_deviation_threshold(env: &Env, asset: &String, threshold_bps: Option<u32>) {
+    match threshold_bps {
+        Some(bps) => env
+            .storage()
+            .instance()
+            .set(&DataKey::FeedDeviationThreshold(asset.clone()), &bps),
+        None => env
+            .storage()
+            .instance()
+            .remove(&DataKey::FeedDeviationThreshold(asset.clone())),
+    }
+}
+
+pub fn get_feed_deviation_threshold(env: &Env, asset: &String) -> Option<u32> {
+    env.storage()
+        .instance()
+        .get(&DataKey::FeedDeviationThreshold(asset.clone()))
+}
+
+/// Effective deviation threshold for a feed: the per-feed override when set,
+/// otherwise the global threshold.
+pub fn effective_deviation_threshold(env: &Env, asset: &String) -> Option<u32> {
+    get_feed_deviation_threshold(env, asset).or_else(|| get_deviation_threshold(env))
+}
+
+pub fn set_deviation_max_age_secs(env: &Env, secs: u64) {
+    env.storage()
+        .instance()
+        .set(&DataKey::DeviationMaxAgeSecs, &secs);
+}
+
+pub fn get_deviation_max_age_secs(env: &Env) -> u64 {
+    env.storage()
+        .instance()
+        .get(&DataKey::DeviationMaxAgeSecs)
+        .unwrap_or(DEFAULT_DEVIATION_MAX_AGE_SECS)
+}
+
+/// Arm a one-shot governed rebase for a feed (Issue #1077).
+pub fn set_feed_rebase_pending(env: &Env, asset: &String, pending: bool) {
+    if pending {
+        env.storage()
+            .instance()
+            .set(&DataKey::FeedRebasePending(asset.clone()), &true);
+    } else {
+        env.storage()
+            .instance()
+            .remove(&DataKey::FeedRebasePending(asset.clone()));
+    }
+}
+
+pub fn is_feed_rebase_pending(env: &Env, asset: &String) -> bool {
+    env.storage()
+        .instance()
+        .get(&DataKey::FeedRebasePending(asset.clone()))
+        .unwrap_or(false)
+}
+
+/// Consume an armed rebase, returning true exactly once per arming.
+pub fn take_feed_rebase(env: &Env, asset: &String) -> bool {
+    if is_feed_rebase_pending(env, asset) {
+        set_feed_rebase_pending(env, asset, false);
+        true
+    } else {
+        false
+    }
+}

@@ -352,14 +352,18 @@ impl ProxyContract {
             return Err(OracleError::UnauthorizedSource);
         }
 
-        // Issue #69: deviation guard
-        if let Some(threshold_bps) = storage::get_deviation_threshold(&env) {
-            if let Some(prev) = storage::get_latest_price(&env, &asset) {
-                if deviation_exceeds(price, prev.price, threshold_bps) {
-                    return Err(OracleError::PriceDeviationTooLarge);
-                }
-            }
+        // Issue #1076 — zero/negative prices are rejected on every write
+        // path, including this proxy path (which previously validated
+        // neither price nor decimals).
+        if price <= 0 {
+            return Err(OracleError::InvalidPrice);
         }
+        // Issue #1078 — catalog decimals apply here too.
+        crate::contract::submission::validate_feed_decimals(&env, &asset, decimals)?;
+
+        // Issue #69/#1077: deviation guard with per-feed threshold,
+        // stale-reference rule and one-shot governed rebase.
+        crate::contract::submission::check_deviation_guard(&env, &source, &asset, price)?;
 
         // Issue #1084: same registered-feed gate as the main contract.
         storage::ensure_asset_writable(&env, &asset)?;

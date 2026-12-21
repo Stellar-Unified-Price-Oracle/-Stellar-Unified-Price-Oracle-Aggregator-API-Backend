@@ -1,4 +1,4 @@
-use soroban_sdk::{contracttype, Address, Bytes, BytesN, String, Symbol, Vec};
+use soroban_sdk::{contracttype, Address, Bytes, BytesN, String, Vec};
 
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -41,6 +41,17 @@ pub struct BatchPriceEntry {
     pub decimals: u32,
     pub timestamp: u64,
     pub source: Address,
+}
+
+/// Issue #1075 — metadata committed alongside a Merkle batch root.
+/// `committer` is the only source whose prices the batch may publish:
+/// `apply_batch_entry` rejects leaves naming any other source and
+/// re-checks that the committer is still authorized at apply time.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BatchMeta {
+    pub committer: Address,
+    pub size: u32,
 }
 
 #[contracttype]
@@ -196,6 +207,9 @@ pub enum ProposalAction {
     UpdateAssetDecimals(String, u32),
     // Issue #725 — Feed catalog version commitment
     CommitFeedCatalog(u32, BytesN<32>),
+    // Issue #1077 — governed per-feed deviation rebase: the next accepted
+    // submission for this asset bypasses the deviation guard exactly once.
+    RebaseFeed(String),
 }
 
 // Issue #725 — On-chain feed catalog commitment

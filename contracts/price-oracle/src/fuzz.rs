@@ -63,9 +63,8 @@ fn fuzz_submit_price_zero() {
     let result =
         client.try_submit_price(&oracle, &asset, &0i128, &18u32, &env.ledger().timestamp());
 
-    assert!(result.is_ok());
-    let price = client.get_price(&asset).expect("price should exist");
-    assert_eq!(price.price, 0);
+    // Issue #1076 — zero is rejected and nothing is stored.
+    assert!(result.is_err());
 }
 
 #[test]
@@ -97,9 +96,8 @@ fn fuzz_submit_price_large_decimals() {
         &env.ledger().timestamp(),
     );
 
-    assert!(result.is_ok());
-    let price = client.get_price(&asset).expect("price should exist");
-    assert_eq!(price.decimals, u32::MAX);
+    // Decimals above MAX_DECIMALS (18) are rejected (Issue #569).
+    assert!(result.is_err());
 }
 
 #[test]

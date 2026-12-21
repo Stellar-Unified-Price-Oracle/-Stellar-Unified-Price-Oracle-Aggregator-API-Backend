@@ -342,3 +342,17 @@ pub(crate) fn get_feed_catalog_version(env: &Env) -> u32 {
     storage::get_feed_catalog_commitment(env).map(|c| c.version).unwrap_or(0)
 }
 
+
+// ── Feed catalog decimals / deviation guard queries (Issues #1077, #1078) ────
+
+pub(crate) fn get_feed_decimals(env: &Env, asset: &String) -> Option<u32> {
+    storage::get_feed_decimals(env, asset)
+}
+
+pub(crate) fn get_feed_deviation_threshold(env: &Env, asset: &String) -> Option<u32> {
+    storage::get_feed_deviation_threshold(env, asset)
+}
+
+pub(crate) fn get_deviation_max_age(env: &Env) -> u64 {
+    storage::get_deviation_max_age_secs(env)
+}

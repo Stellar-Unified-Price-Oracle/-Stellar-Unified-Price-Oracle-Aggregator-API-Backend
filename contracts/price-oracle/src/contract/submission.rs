@@ -3,10 +3,13 @@
 use soroban_sdk::{token, Address, Bytes, Env, String};
 
 use crate::errors::OracleError;
-use crate::events::{BatchEntryApplied, BatchSubmitted, PriceSubmitted, SourceSlashed, SourceStaked};
+use crate::events::{
+    BatchEntryApplied, BatchSubmitted, FeedRebased, PriceDeviationRejected, PriceSubmitted,
+    SourceSlashed, SourceStaked,
+};
 use crate::merkle;
 use crate::storage;
-use crate::types::{BatchPriceEntry, MerkleProof, PriceDataPoint};
+use crate::types::{BatchMeta, BatchPriceEntry, MerkleProof, PriceDataPoint};
 use crate::utils;
 
 // Issue #569 — maximum supported price decimals scale
@@ -28,7 +31,7 @@ pub(crate) fn submit_price(
     }
     // Issue #731 - selective pause: only the single-submission path and the
     // targeted feed are blocked; batch submission and other feeds stay writable.
-    if storage::is_write_path_paused(env, storage::WritePath::SubmitPrice)
+    if storage::is_typed_write_path_paused(env, storage::WritePath::SubmitPrice)
         || storage::is_feed_paused(env, asset)
     {
         return Err(OracleError::ContractPaused);
@@ -37,18 +40,15 @@ pub(crate) fn submit_price(
     if !storage::is_authorized_source(env, source) {
         return Err(OracleError::UnauthorizedSource);
     }
-    if price < 0 {
+    // Issue #1076 — zero is not a price: storing it publishes a $0 feed and
+    // (previously) disabled the deviation guard for the next submission.
+    if price <= 0 {
         return Err(OracleError::InvalidPrice);
     }
-    // Issue #569 — validate decimals range and prevent un-governed scale changes
-    if decimals > MAX_DECIMALS {
-        return Err(OracleError::InvalidDecimals);
-    }
-    if let Some(prev) = storage::get_latest_price(env, asset) {
-        if prev.decimals != decimals {
-            return Err(OracleError::InvalidDecimals);
-        }
-    }
+    // Issue #569/#1078 — decimals come from the feed catalog once the feed
+    // is registered; before registration they must at least match the
+    // stored latest price. Only the governed proposal changes them.
+    validate_feed_decimals(env, asset, decimals)?;
 
     // Issue #568 - validate asset string length at the submission boundary.
     merkle::validate_string_len(asset)?;
@@ -60,13 +60,7 @@ pub(crate) fn submit_price(
     // queue re-sending an old observation cannot overwrite a fresher price.
     utils::validate_submission_timestamp(env, asset, timestamp)?;
 
-    if let Some(threshold_bps) = storage::get_deviation_threshold(env) {
-        if let Some(prev) = storage::get_latest_price(env, asset) {
-            if utils::deviation_exceeds(price, prev.price, threshold_bps) {
-                return Err(OracleError::PriceDeviationTooLarge);
-            }
-        }
-    }
+    check_deviation_guard(env, source, asset, price)?;
 
     let data_point = PriceDataPoint {
         asset: asset.clone(),
@@ -115,7 +109,7 @@ pub(crate) fn submit_batch(
     // Per-feed pauses are enforced at apply time, so committing a root that
     // covers a paused feed is still allowed (entries for that feed are rejected
     // in apply_batch_entry).
-    if storage::is_write_path_paused(env, storage::WritePath::SubmitBatch) {
+    if storage::is_typed_write_path_paused(env, storage::WritePath::SubmitBatch) {
         return Err(OracleError::ContractPaused);
     }
 
@@ -134,6 +128,16 @@ pub(crate) fn submit_batch(
 
     storage::set_batch_root(env, nonce, root);
     storage::set_batch_size(env, nonce, batch_size);
+    // Issue #1075 — bind the root to its committer. Leaves may only publish
+    // prices for this source, and apply re-checks its authorization.
+    storage::set_batch_meta(
+        env,
+        nonce,
+        &BatchMeta {
+            committer: source.clone(),
+            size: batch_size,
+        },
+    );
     let new_nonce = storage::increment_batch_nonce(env);
 
     BatchSubmitted {
@@ -164,7 +168,7 @@ pub(crate) fn apply_batch_entry(
     }
     // Issue #731 - selective pause: only the batch-apply path and the targeted
     // feed are blocked; other feeds and the single-submission path stay writable.
-    if storage::is_write_path_paused(env, storage::WritePath::ApplyBatchEntry)
+    if storage::is_typed_write_path_paused(env, storage::WritePath::ApplyBatchEntry)
         || storage::is_feed_paused(env, &entry.asset)
     {
         return Err(OracleError::ContractPaused);
@@ -181,19 +185,25 @@ pub(crate) fn apply_batch_entry(
 
     let root = storage::get_batch_root(env, batch_nonce).ok_or(OracleError::BatchRootNotFound)?;
     let batch_size = storage::get_batch_size(env, batch_nonce).ok_or(OracleError::BatchRootNotFound)?;
+    // Issue #1075 — a root without committer metadata (committed before this
+    // binding existed) cannot be applied: provenance would be unverifiable.
+    let meta = storage::get_batch_meta(env, batch_nonce).ok_or(OracleError::BatchRootNotFound)?;
+    let committer = &meta.committer;
 
-    if entry.price < 0 {
+    // Issue #1075 — leaves publish only for the source that committed the
+    // root, and that source must still be authorized at apply time, so a
+    // source removed after committing cannot keep applying its leaves and
+    // no source can move another source's reputation.
+    if &entry.source != committer {
+        return Err(OracleError::BatchSourceMismatch);
+    }
+    if !storage::is_authorized_source(env, committer) {
+        return Err(OracleError::UnauthorizedSource);
+    }
+
+    // Issue #1076 — reject zero on the batch path too.
+    if entry.price <= 0 {
         return Err(OracleError::InvalidPrice);
-    }
-
-    // Issue #569 — validate decimals range and prevent un-governed scale changes
-    if entry.decimals > MAX_DECIMALS {
-        return Err(OracleError::InvalidDecimals);
-    }
-    if let Some(prev) = storage::get_latest_price(env, &entry.asset) {
-        if prev.decimals != entry.decimals {
-            return Err(OracleError::InvalidDecimals);
-        }
     }
 
     if !merkle::verify_proof(
@@ -219,11 +229,11 @@ pub(crate) fn apply_batch_entry(
         price: entry.price,
         decimals: entry.decimals,
         timestamp: entry.timestamp,
-        source: entry.source.clone(),
+        source: committer.clone(),
     };
 
-    // Issue #570 - reputation tracked for batch path.
-    utils::update_reputation(env, &entry.source, entry.price, &entry.asset, entry.timestamp);
+    // Issue #570 - reputation tracked for batch path, for the committer.
+    utils::update_reputation(env, committer, entry.price, &entry.asset, entry.timestamp);
 
     storage::set_latest_price(env, &entry.asset, &data_point);
     utils::append_history(env, &entry.asset, data_point.clone());
@@ -254,8 +264,22 @@ pub(crate) fn verify_batch_proof(
     let Some(batch_size) = storage::get_batch_size(env, batch_nonce) else {
         return false;
     };
-    merkle::verify_proof(env, entry, proof.leaf_index, batch_size, &proof.siblings, &root)
-        .unwrap_or(false)
+    let Some(meta) = storage::get_batch_meta(env, batch_nonce) else {
+        return false;
+    };
+    if entry.source != meta.committer {
+        return false;
+    }
+    merkle::verify_proof_for_committer(
+        env,
+        entry,
+        &meta.committer,
+        proof.leaf_index,
+        batch_size,
+        &proof.siblings,
+        &root,
+    )
+    .unwrap_or(false)
 }
 
 // -- Staking / slashing -----------------------------------------------------------------------
@@ -336,4 +360,115 @@ pub(crate) fn slash(
 
 pub(crate) fn get_stake_balance(env: &Env, source: &Address) -> i128 {
     storage::get_stake(env, source)
+}
+
+// ── Shared write-path validation (Issues #1076, #1077, #1078) ────────────────
+
+/// Decimals a submission for `asset` must carry: the feed-catalog value when
+/// the feed is registered (Issue #1078), otherwise the stored latest price's
+/// scale (Issue #569). Ungoverned changes are always rejected.
+pub(crate) fn validate_feed_decimals(
+    env: &Env,
+    asset: &String,
+    decimals: u32,
+) -> Result<(), OracleError> {
+    if decimals > MAX_DECIMALS {
+        return Err(OracleError::InvalidDecimals);
+    }
+    if let Some(catalog_decimals) = storage::get_feed_decimals(env, asset) {
+        if catalog_decimals != decimals {
+            return Err(OracleError::InvalidDecimals);
+        }
+    } else if let Some(prev) = storage::get_latest_price(env, asset) {
+        if prev.decimals != decimals {
+            return Err(OracleError::InvalidDecimals);
+        }
+    }
+    Ok(())
+}
+
+/// Deviation guard shared by both write paths (Issue #1077).
+///
+/// - Threshold is per-feed when configured, else global; no threshold means
+///   no guard.
+/// - A reference price older than the configured max age does not freeze
+///   the feed: the submission is accepted and becomes the new reference.
+/// - An armed governed rebase accepts the next submission exactly once and
+///   emits `FeedRebased`, without touching any other feed.
+/// - Rejections emit `PriceDeviationRejected` with the asset and deviation
+///   before returning the error (see the event's note on failed-invocation
+///   event visibility).
+pub(crate) fn check_deviation_guard(
+    env: &Env,
+    source: &Address,
+    asset: &String,
+    price: i128,
+) -> Result<(), OracleError> {
+    let Some(threshold_bps) = storage::effective_deviation_threshold(env, asset) else {
+        return Ok(());
+    };
+    let Some(prev) = storage::get_latest_price(env, asset) else {
+        return Ok(());
+    };
+    if !utils::deviation_exceeds(price, prev.price, threshold_bps) {
+        return Ok(());
+    }
+    // Stale reference: the feed was down while the market moved. Age is
+    // measured against the ledger clock, not the caller's timestamp.
+    let now = env.ledger().timestamp();
+    let reference_age = now.saturating_sub(prev.timestamp);
+    if reference_age > storage::get_deviation_max_age_secs(env) {
+        return Ok(());
+    }
+    // Governed one-shot rebase for this feed only.
+    if storage::take_feed_rebase(env, asset) {
+        FeedRebased {
+            asset: asset.clone(),
+            source: source.clone(),
+            price,
+            prev_price: prev.price,
+        }
+        .publish(env);
+        return Ok(());
+    }
+    let deviation = utils::deviation_bps(price, prev.price);
+    PriceDeviationRejected {
+        asset: asset.clone(),
+        source: source.clone(),
+        price,
+        prev_price: prev.price,
+        deviation_bps: deviation.min(u64::MAX as u128) as u64,
+        threshold_bps,
+    }
+    .publish(env);
+    Err(OracleError::PriceDeviationTooLarge)
+}
+
+/// Exact rescale of a stored price between decimal scales (Issue #1078).
+/// Scaling up is checked for overflow; scaling down must divide exactly —
+/// a governed change must never silently truncate the published price.
+pub(crate) fn rescale_price(
+    price: i128,
+    old_decimals: u32,
+    new_decimals: u32,
+) -> Result<i128, OracleError> {
+    if new_decimals == old_decimals {
+        return Ok(price);
+    }
+    if new_decimals > old_decimals {
+        let factor = 10i128
+            .checked_pow(new_decimals - old_decimals)
+            .ok_or(OracleError::DecimalsRescaleOverflow)?;
+        price
+            .checked_mul(factor)
+            .ok_or(OracleError::DecimalsRescaleOverflow)
+    } else {
+        let factor = 10i128
+            .checked_pow(old_decimals - new_decimals)
+            .ok_or(OracleError::DecimalsRescaleOverflow)?;
+        if price % factor != 0 {
+            return Err(OracleError::DecimalsRescaleInexact);
+        }
+        Ok(price / factor)
+    }
 }
