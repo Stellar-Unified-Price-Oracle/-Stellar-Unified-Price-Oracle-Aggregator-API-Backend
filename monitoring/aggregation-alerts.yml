@@ -1,0 +1,27 @@
+# Plain Prometheus rule group mirroring the AggregationSuspiciousFallback
+# and AggregationQuorumNotMet alerts in k8s/base/prometheus-rule.yaml
+# (issues #1087/#1089), so the rules can be exercised with
+# `promtool test rules monitoring/aggregation-alerts.test.yml`.
+# Keep the expressions in sync with the PrometheusRule manifest.
+groups:
+  - name: stellar-oracle.aggregation
+    interval: 1m
+    rules:
+      - alert: AggregationSuspiciousFallback
+        expr: |
+          increase(aggregation_suspicious_fallback_total[5m]) > 0
+        for: 0m
+        labels:
+          severity: critical
+          component: aggregator
+        annotations:
+          summary: All sources suspicious for {{ $labels.asset }}; no aggregate published
+      - alert: AggregationQuorumNotMet
+        expr: |
+          increase(aggregation_rounds_blocked_total{reason="quorum_not_met"}[10m]) > 0
+        for: 10m
+        labels:
+          severity: warning
+          component: aggregator
+        annotations:
+          summary: Aggregation quorum not met for {{ $labels.asset }}

@@ -27,6 +27,7 @@ import {
   contractOutcomeFailureRatio,
   contractOutcomeTotalWindow,
   contractOutcomeFailedWindow,
+  aggregationRoundsBlockedTotal,
 } from '../observability/metrics';
 import { AggregatedPrice } from '../infrastructure/types';
 import { CanaryRollbackGuard, shouldRouteToCanary } from './canary';
@@ -1198,6 +1199,25 @@ export class ContractPublisher {
       });
       return;
     }
+    // Issues #1087-#1090 — never publish a below-quorum, stale, or
+    // otherwise blocked aggregate on-chain. Such rounds may still be
+    // served by the API with quorumMet/stale flags, but the publisher is
+    // the last line of defence even for aggregates built elsewhere.
+    prices = prices.filter((price) => {
+      const blockers = price.publicationBlockers ?? [];
+      const blocked = price.publishable === false || price.stale || price.quorumMet === false;
+      if (blocked) {
+        const reason = blockers[0] ?? (price.stale ? 'stale_observations' : 'quorum_not_met');
+        aggregationRoundsBlockedTotal.inc({ asset: price.asset, reason });
+        logger.warn('[Publisher] Skipping on-chain submission for blocked aggregate', {
+          asset: price.asset, reason, blockers, stale: price.stale,
+          quorumMet: price.quorumMet, observedAt: price.observedAt ?? null,
+          timestamp: price.timestamp,
+        });
+      }
+      return !blocked;
+    });
+    if (prices.length === 0) return;
     this.resetRoundRpcMetrics();
 
     // Issue #741 — critical price publication is always allowed, but the
@@ -1258,7 +1278,7 @@ export class ContractPublisher {
           price.asset,
           BigInt(price.price),
           price.decimals,
-          price.timestamp,
+          price.observedAt ?? price.timestamp,
         );
 
         if (result) {
@@ -1277,7 +1297,7 @@ export class ContractPublisher {
           price.asset,
           BigInt(price.price),
           price.decimals,
-          price.timestamp,
+          price.observedAt ?? price.timestamp,
         );
       }
     }
@@ -1334,7 +1354,8 @@ export class ContractPublisher {
         asset: p.asset,
         price: BigInt(p.price),
         decimals: p.decimals,
-        timestamp: p.timestamp,
+        // Observation time, never aggregation wall-clock time (#1090).
+        timestamp: p.observedAt ?? p.timestamp,
         source: this.keypair.publicKey(),
       }));
 

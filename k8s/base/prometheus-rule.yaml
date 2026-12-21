@@ -204,3 +204,37 @@ spec:
               instead of an alert. Expected target: Service port http-metrics
               (4002), path /metrics.
             runbook_url: https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/blob/main/docs/runbooks/aggregator-metrics-missing.md
+
+        # Issue #1089 — any round ending in the all-suspicious fallback
+        # alerts. Keep in sync with monitoring/aggregation-alerts.yml,
+        # which carries the promtool test for this rule.
+        - alert: AggregationSuspiciousFallback
+          expr: |
+            increase(aggregation_suspicious_fallback_total[5m]) > 0
+          for: 0m
+          labels:
+            severity: critical
+            component: aggregator
+          annotations:
+            summary: All sources suspicious for {{ $labels.asset }}; no aggregate published
+            description: >-
+              Every fresh source for {{ $labels.asset }} was flagged
+              suspicious, so the round produced no aggregate for on-chain
+              publication. This suggests manipulation or a shared upstream
+              fault; investigate provider health before trusting the feed.
+
+        # Issue #1087 — sustained quorum loss means a feed is being served
+        # but not published on-chain.
+        - alert: AggregationQuorumNotMet
+          expr: |
+            increase(aggregation_rounds_blocked_total{reason="quorum_not_met"}[10m]) > 0
+          for: 10m
+          labels:
+            severity: warning
+            component: aggregator
+          annotations:
+            summary: Aggregation quorum not met for {{ $labels.asset }}
+            description: >-
+              {{ $labels.asset }} has been below its minimum contributor
+              quorum for 10 minutes; prices are served with quorumMet=false
+              and are not being published on-chain.
