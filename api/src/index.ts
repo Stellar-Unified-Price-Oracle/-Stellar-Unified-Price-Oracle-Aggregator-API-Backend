@@ -28,7 +28,7 @@ import { ArchivalService } from './infrastructure/archival';
 import { DbHealthMonitor } from './infrastructure/db-health-monitor';
 import { DataConsistencyChecker } from './infrastructure/data-consistency';
 import { BackupService } from './infrastructure/backup';
-import { setDatabase } from './price-serving/price-store';
+import { assertSandboxIsolation, setDatabase } from './price-serving/price-store';
 import { initializeTracing } from './observability/tracing';
 import platformRoutes from './platform/routes';
 import adminRoutes from './governance/admin';
@@ -241,6 +241,8 @@ app.use('/api/v1/releases', releaseNotesRoutes);
 app.use('/api/v1/keys', selfServiceRoutes);
 app.use('/api/v1', v1DeprecationHeaders, v1Routes);
 app.use('/api/v1', v1DeprecationHeaders, platformRoutes);
+if (config.sandbox.enabled) assertSandboxIsolation();
+app.use('/api/v1/sandbox/replay', authMiddleware);
 app.use('/api/v1/sandbox', sandboxRoutes);
 app.use('/api/v1/admin', adminRoutes);
 // Feed catalog administration (#671, #672, #673, #674) — separate router so
