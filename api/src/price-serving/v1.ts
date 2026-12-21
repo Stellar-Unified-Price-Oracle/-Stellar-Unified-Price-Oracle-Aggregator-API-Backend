@@ -6,7 +6,26 @@ import {
   formatValidationResponse,
 } from './validation';
 import { readAssetPrices, readPriceHistory, readPriceHistoryCursor } from './price-store';
-import { buildCursorMeta, applyOffsetPagination } from './pagination';
+import { buildCursorMeta, applyOffsetPagination, applyKeysetPagination } from './pagination';
+import { getSourceStates } from './source-state';
+
+function paginateCollection<T>(
+  req: Request,
+  res: Response,
+  items: T[],
+  keyOf: (item: T) => string,
+  page: number,
+  limit: number,
+) {
+  const sorted = [...items].sort((a, b) => keyOf(a).localeCompare(keyOf(b)));
+  if (req.query.page !== undefined && req.query.cursor === undefined) {
+    res.setHeader('Deprecation', 'true');
+    res.setHeader('Link', '<?cursor=>; rel="successor-version"');
+    return applyOffsetPagination(sorted, page, limit);
+  }
+  const cursor = typeof req.query.cursor === 'string' && req.query.cursor ? req.query.cursor : undefined;
+  return applyKeysetPagination(sorted, keyOf, limit, cursor);
+}
 import type { ApiPrice } from '@stellar-oracle/types';
 import { HybridCache } from './cache';
 import { cacheHitTotal, cacheMissTotal, lastPriceTimestamp, priceQueriesTotal } from '../observability/metrics';
@@ -57,8 +76,8 @@ router.get('/', (_req: Request, res: Response) => {
     },
     pagination: {
       history: 'cursor-based (?cursor=<token>&limit=50)',
-      sources: 'offset-based (?page=1&limit=20)',
-      prices: 'offset-based (?page=1&limit=20)',
+      sources: 'cursor-based (?cursor=<token>&limit=20); page is deprecated',
+      prices: 'cursor-based (?cursor=<token>&limit=20); page is deprecated',
     },
   });
 });
@@ -104,7 +123,8 @@ router.get('/prices', async (req: Request, res: Response) => {
   });
 
   const { page, limit } = pageQuery.data;
-  const cacheKey = `prices:${assetQuery.data.asset || '*'}:p${page}:l${limit}`;
+  const cursorKey = typeof req.query.cursor === 'string' ? req.query.cursor : req.query.page !== undefined ? `p${page}` : '';
+  const cacheKey = `prices:${assetQuery.data.asset || '*'}:c${cursorKey}:l${limit}`;
   const cached = await pricesCache.get(cacheKey);
   if (cached) {
     cacheHitTotal.inc();
@@ -122,7 +142,11 @@ router.get('/prices', async (req: Request, res: Response) => {
     lastPriceTimestamp.set({ asset: p.asset }, p.timestamp);
   }
 
-  const { items: paged, meta: pagination } = applyOffsetPagination(filtered, page, limit);
+  const result = paginateCollection(req, res, filtered, (p: ApiPrice) => p.asset, page, limit);
+  if (!result) {
+    return res.status(400).json({ success: false, error: { code: 'INVALID_CURSOR', message: 'Invalid cursor' } });
+  }
+  const { items: paged, meta: pagination } = result;
 
   const aggregated = {
     timestamp: Math.floor(Date.now() / 1000),
@@ -319,7 +343,7 @@ router.get('/history/:asset/legacy', async (req: Request, res: Response) => {
   res.json(ok(withLinks(response, links.history(asset))));
 });
 
-// GET /sources — offset-paginated
+// GET /sources — live source state, cursor-paginated
 router.get('/sources', async (req: Request, res: Response) => {
   const pageQuery = OffsetQuerySchema.safeParse(req.query);
   if (!pageQuery.success) {
@@ -327,30 +351,19 @@ router.get('/sources', async (req: Request, res: Response) => {
   }
 
   const { page, limit } = pageQuery.data;
-  const cacheKey = `sources:p${page}:l${limit}`;
-  const cached = await pricesCache.get(cacheKey);
-  if (cached) {
-    cacheHitTotal.inc();
-    return res.json(okCached(cached));
+  const allSources = await getSourceStates();
+  const result = paginateCollection(req, res, allSources, (s) => s.code, page, limit);
+  if (!result) {
+    return res.status(400).json({ success: false, error: { code: 'INVALID_CURSOR', message: 'Invalid cursor' } });
   }
-  cacheMissTotal.inc();
-
-  const allSources = [
-    { name: 'CryptoCompare', code: 'cryptocompare', aliases: ['chainlink'], active: true, type: 'off-chain', website: 'https://www.cryptocompare.com' },
-    { name: 'Redstone', active: true, type: 'off-chain', website: 'https://redstone.finance' },
-    { name: 'Band Protocol', active: true, type: 'off-chain', website: 'https://bandprotocol.com' },
-    { name: 'Reflector', active: true, type: 'off-chain', website: 'https://reflector.xyz' },
-  ];
-
-  const { items: sources, meta: pagination } = applyOffsetPagination(allSources, page, limit);
-  const data = {
-    sources,
-    pagination,
-    consistency: evaluateConsistency('catalog', Math.floor(Date.now() / 1000)),
-  };
-
-  await pricesCache.set(cacheKey, data, 'sources');
-  res.json(ok(data));
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(
+    ok({
+      sources: result.items,
+      pagination: result.meta,
+      consistency: evaluateConsistency('live-prices', Math.floor(Date.now() / 1000)),
+    }),
+  );
 });
 
 router.get('/health/live', (_req: Request, res: Response) => {
