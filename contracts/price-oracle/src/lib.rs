@@ -44,6 +44,8 @@ mod selective_pause_test;
 #[cfg(test)]
 mod staking_test;
 #[cfg(test)]
+mod issues_1079_1082_test;
+#[cfg(test)]
 mod storage_migration_test;
 #[cfg(test)]
 mod test;

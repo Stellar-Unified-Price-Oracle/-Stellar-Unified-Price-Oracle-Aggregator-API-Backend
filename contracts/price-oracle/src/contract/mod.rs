@@ -92,25 +92,28 @@ impl PriceOracleContract {
 
     pub fn apply_batch_entry(
         env: Env,
+        source: Address,
         batch_nonce: u64,
         entry: BatchPriceEntry,
         proof: MerkleProof,
     ) -> Result<PriceDataPoint, OracleError> {
-        submission::apply_batch_entry(&env, batch_nonce, &entry, &proof)
+        submission::apply_batch_entry(&env, &source, batch_nonce, &entry, &proof)
     }
 
-    pub fn get_batch_nonce(env: Env) -> u64 {
-        submission::get_batch_nonce(&env)
+    /// Issue #1081 — each committer has its own batch nonce counter.
+    pub fn get_batch_nonce(env: Env, source: Address) -> u64 {
+        submission::get_batch_nonce(&env, &source)
     }
 
     /// Read-only inclusion check used by off-chain tooling and tests.
     pub fn verify_batch_proof(
         env: Env,
+        source: Address,
         batch_nonce: u64,
         entry: BatchPriceEntry,
         proof: MerkleProof,
     ) -> bool {
-        submission::verify_batch_proof(&env, batch_nonce, &entry, &proof)
+        submission::verify_batch_proof(&env, &source, batch_nonce, &entry, &proof)
     }
 
     // ── Staking / slashing ─────────────────────────────────────────────────
@@ -135,6 +138,32 @@ impl PriceOracleContract {
 
     pub fn get_stake_balance(env: Env, source: Address) -> i128 {
         submission::get_stake_balance(&env, &source)
+    }
+
+    /// Issue #1079 — start unbonding `amount` of stake.  Returns the
+    /// unlock timestamp; the amount stays slashable until withdrawn.
+    pub fn request_unstake(
+        env: Env,
+        source: Address,
+        amount: i128,
+    ) -> Result<u64, OracleError> {
+        submission::request_unstake(&env, &source, amount)
+    }
+
+    /// Issue #1079 — withdraw stake whose unbonding period has elapsed.
+    pub fn withdraw_stake(env: Env, source: Address) -> Result<i128, OracleError> {
+        submission::withdraw_stake(&env, &source)
+    }
+
+    pub fn get_unbonding_stake(
+        env: Env,
+        source: Address,
+    ) -> Option<crate::types::UnbondingRequest> {
+        submission::get_unbonding_stake(&env, &source)
+    }
+
+    pub fn get_unbonding_period(_env: Env) -> u64 {
+        submission::UNBONDING_PERIOD_SECONDS
     }
 
     /// Set where slashed stake is sent.  `slash` refuses to run until this is

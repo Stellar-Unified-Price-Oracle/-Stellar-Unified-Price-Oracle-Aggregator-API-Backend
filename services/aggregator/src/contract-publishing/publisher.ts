@@ -1308,7 +1308,8 @@ export class ContractPublisher {
   // Issue #577 — Merkle batch path implementation.
   //
   // Design:
-  //   1. Read the current batch nonce from the contract (get_batch_nonce).
+  //   1. Read this publisher's own batch nonce from the contract
+  //      (get_batch_nonce(source); nonces are per committer, Issue #1081).
   //   2. Build a MerkleTree from all prices in this round.
   //   3. Call submit_batch(nonce, root, batch_size) — one authorized tx.
   //   4. For each entry, call apply_batch_entry with its proof.
@@ -1319,9 +1320,10 @@ export class ContractPublisher {
   // Returns true if the batch commit succeeded (even if some applies failed).
   // Returns false when the commit fails so the caller falls back.
   //
-  // Nonce: if the nonce read from the contract does not match the one we
-  // expected (another region committed), the batch is abandoned and the
-  // fallback path runs.
+  // Nonce: nonces are per committer (Issue #1081), so another source or
+  // region committing cannot invalidate this publisher's batch.  On a
+  // mismatch (e.g. this same key committed from another process) the
+  // publisher re-reads only its own counter and retries the commit once.
   //
   // Root expiry: RETAINED_BATCH_ROOTS = 16. Each round produces one batch.
   // Applies that have not been submitted within 16 rounds will be rejected
@@ -1342,13 +1344,6 @@ export class ContractPublisher {
     prices = authorizedPrices;
 
     try {
-      // Step 1: read current nonce.
-      const nonce = await this.getBatchNonce();
-      if (nonce === null) {
-        logger.warn('[Publisher/Batch] Could not read batch nonce, skipping batch path');
-        return false;
-      }
-
       // Step 2: build Merkle tree.
       const entries: BatchPriceEntry[] = prices.map((p) => ({
         asset: p.asset,
@@ -1440,7 +1435,7 @@ export class ContractPublisher {
           Operation.invokeContractFunction({
             contract: this.contractId,
             function: 'get_batch_nonce',
-            args: [],
+            args: [nativeToScVal(this.keypair.publicKey(), { type: 'address' })],
           }),
         )
         .setTimeout(30)
@@ -1543,6 +1538,8 @@ export class ContractPublisher {
             contract: this.contractId,
             function: fnName,
             args: [
+              // Issue #1081 — roots are keyed by (committer, nonce).
+              nativeToScVal(this.keypair.publicKey(), { type: 'address' }),
               nativeToScVal(nonce, { type: 'u64' }),
               entryScVal,
               proofScVal,

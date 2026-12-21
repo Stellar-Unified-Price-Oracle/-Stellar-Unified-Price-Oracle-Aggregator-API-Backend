@@ -2,17 +2,19 @@
 mod staking_tests {
     use soroban_sdk::testutils::Address as _;
     use soroban_sdk::token::{Client as TokenClient, StellarAssetClient};
-    use soroban_sdk::{Address, Env, String};
+    use soroban_sdk::{Address, Env, String, Vec};
 
     use crate::contract::{PriceOracleContract, PriceOracleContractClient};
     use crate::errors::OracleError;
     use crate::storage;
+    use crate::types::ProposalAction;
 
     struct Ctx {
         env: Env,
         contract_id: Address,
         client: PriceOracleContractClient<'static>,
         admin: Address,
+        second_signer: Address,
         treasury: Address,
         token: Address,
         token_client: TokenClient<'static>,
@@ -28,11 +30,18 @@ mod staking_tests {
         let client = PriceOracleContractClient::new(&env, &contract_id);
 
         let admin = Address::generate(&env);
+        let second_signer = Address::generate(&env);
         let treasury = Address::generate(&env);
         let source = Address::generate(&env);
 
         client.initialize(&admin);
         client.add_oracle_source(&admin, &source, &String::from_str(&env, "Chainlink"));
+        // Issue #1080 — slashing requires a 2-of-2 multisig proposal.
+        client.init_multisig(
+            &admin,
+            &Vec::from_array(&env, [admin.clone(), second_signer.clone()]),
+            &2u32,
+        );
 
         let stellar_asset = env.register_stellar_asset_contract_v2(Address::generate(&env));
         let token = stellar_asset.address();
@@ -44,6 +53,7 @@ mod staking_tests {
             contract_id,
             client,
             admin,
+            second_signer,
             treasury,
             token,
             source,
@@ -69,6 +79,33 @@ mod staking_tests {
                 panic!("expected {expected:?} but got a non-contract failure: {other:?}")
             }
         }
+    }
+
+    /// Slash `ctx.source` through the multisig proposal path (Issue #1080).
+    fn slash_via_multisig(
+        ctx: &Ctx,
+        amount: i128,
+        reason: &str,
+    ) -> Result<
+        Result<(), soroban_sdk::ConversionError>,
+        Result<OracleError, soroban_sdk::InvokeError>,
+    > {
+        let id = ctx.client.create_proposal(
+            &ctx.admin,
+            &ProposalAction::SlashSource(
+                ctx.source.clone(),
+                amount,
+                String::from_str(&ctx.env, reason),
+            ),
+        );
+        ctx.client.approve_proposal(&ctx.second_signer, &id);
+        ctx.client.try_execute_proposal(&ctx.admin, &id)
+    }
+
+    fn slash_ok(ctx: &Ctx, amount: i128, reason: &str) {
+        slash_via_multisig(ctx, amount, reason)
+            .expect("multisig slash execution failed")
+            .expect("multisig slash conversion failed");
     }
 
     // ── Staking ───────────────────────────────────────────────────────────────
@@ -126,8 +163,7 @@ mod staking_tests {
         ctx.client.stake(&ctx.source, &1_000i128, &ctx.token);
         ctx.client.set_stake_treasury(&ctx.admin, &ctx.treasury);
 
-        ctx.client
-            .slash(&ctx.source, &250i128, &String::from_str(&ctx.env, "stale feed"));
+        slash_ok(&ctx, 250, "stale feed");
 
         // This is the regression: before the fix `slash` only decremented a
         // counter, so the treasury balance stayed at zero.
@@ -143,8 +179,7 @@ mod staking_tests {
         ctx.client.stake(&ctx.source, &300i128, &ctx.token);
         ctx.client.set_stake_treasury(&ctx.admin, &ctx.treasury);
 
-        ctx.client
-            .slash(&ctx.source, &10_000i128, &String::from_str(&ctx.env, "overslash"));
+        slash_ok(&ctx, 10_000, "overslash");
 
         assert_eq!(ctx.token_client.balance(&ctx.treasury), 300);
         assert_eq!(ctx.token_client.balance(&ctx.contract_id), 0);
@@ -158,8 +193,7 @@ mod staking_tests {
         ctx.client.stake(&ctx.source, &1_000i128, &ctx.token);
 
         expect_error(
-            ctx.client
-                .try_slash(&ctx.source, &10i128, &String::from_str(&ctx.env, "x")),
+            slash_via_multisig(&ctx, 10, \"x\"),
             OracleError::TreasuryNotConfigured,
         );
         assert_eq!(ctx.client.get_stake_balance(&ctx.source), 1_000);
@@ -177,8 +211,7 @@ mod staking_tests {
         ctx.client.set_stake_treasury(&ctx.admin, &ctx.treasury);
 
         expect_error(
-            ctx.client
-                .try_slash(&ctx.source, &10i128, &String::from_str(&ctx.env, "x")),
+            slash_via_multisig(&ctx, 10, \"x\"),
             OracleError::StakeTokenNotRecorded,
         );
     }
@@ -191,8 +224,7 @@ mod staking_tests {
         ctx.client.set_stake_treasury(&ctx.admin, &ctx.treasury);
 
         expect_error(
-            ctx.client
-                .try_slash(&ctx.source, &0i128, &String::from_str(&ctx.env, "x")),
+            slash_via_multisig(&ctx, 0, \"x\"),
             OracleError::InvalidSlashAmount,
         );
     }
@@ -203,8 +235,7 @@ mod staking_tests {
         ctx.client.set_stake_treasury(&ctx.admin, &ctx.treasury);
 
         expect_error(
-            ctx.client
-                .try_slash(&ctx.source, &10i128, &String::from_str(&ctx.env, "x")),
+            slash_via_multisig(&ctx, 10, \"x\"),
             OracleError::NoStakeToSlash,
         );
     }
@@ -229,10 +260,17 @@ mod staking_tests {
         ctx.client.stake(&second_source, &500i128, &ctx.token);
         ctx.client.set_stake_treasury(&ctx.admin, &ctx.treasury);
 
-        ctx.client
-            .slash(&ctx.source, &200i128, &String::from_str(&ctx.env, "bad data"));
-        ctx.client
-            .slash(&second_source, &600i128, &String::from_str(&ctx.env, "overslash"));
+        slash_ok(&ctx, 200, "bad data");
+        let id = ctx.client.create_proposal(
+            &ctx.admin,
+            &ProposalAction::SlashSource(
+                second_source.clone(),
+                600i128,
+                String::from_str(&ctx.env, "overslash"),
+            ),
+        );
+        ctx.client.approve_proposal(&ctx.second_signer, &id);
+        ctx.client.execute_proposal(&ctx.admin, &id);
 
         let tracked = ctx.client.get_stake_balance(&ctx.source)
             + ctx.client.get_stake_balance(&second_source);

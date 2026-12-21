@@ -1,4 +1,5 @@
-// Issue #297 — read-only queries.  No function here mutates storage.
+// Issue #297 — price queries.  Price-revealing reads collect the query
+// fee when one is configured (Issue #1082), so they may mutate fee state.
 
 use soroban_sdk::{Address, Env, String, Vec};
 
@@ -84,7 +85,7 @@ pub(crate) fn get_price_snapshot(
     let evidence = build_evidence(env, &data_point, policy_version);
 
     Ok(Some(PriceSnapshot {
-        asset: data_point.asset,
+        asset: data_point.asset.clone(),
         price: data_point.price,
         decimals: data_point.decimals,
         price_usd,

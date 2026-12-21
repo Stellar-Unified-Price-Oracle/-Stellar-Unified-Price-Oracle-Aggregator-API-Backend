@@ -22,7 +22,9 @@ use soroban_sdk::{contractevent, Address, Bytes, BytesN, String, Symbol};
 // Version history:
 //   1 — initial schema (all events prior to Issue #724/#728)
 //   2 — adds `PriceSnapshotPublished` and `PriceEvidencePublished` (Issue #724)
-pub const EVENT_SCHEMA_VERSION: u32 = 2;
+//   3 — `SourceSlashed` carries the treasury `destination` (Issue #1080);
+//       adds `UnstakeRequested` / `StakeWithdrawn` (Issue #1079)
+pub const EVENT_SCHEMA_VERSION: u32 = 3;
 
 // ── Proxy upgrade governance (Issue #375) ─────────────────────────────────────
 
@@ -145,13 +147,35 @@ pub struct SourceStaked {
     pub amount: i128,
 }
 
-#[contractevent(data_format = "single-value")]
+#[contractevent(data_format = "vec")]
 pub struct SourceSlashed {
     #[topic]
     pub source: Address,
     #[topic]
     pub reason: String,
     pub slashed: i128,
+    /// Treasury address the slashed tokens were sent to (Issue #1080), so a
+    /// slash is auditable from events alone.  Slashed funds are always sent
+    /// to the treasury configured at execution time, immediately; there is
+    /// no held/claimable balance, so rotating the treasury only affects
+    /// future slashes.
+    pub destination: Address,
+}
+
+// Issue #1079 — unbonding lifecycle.
+#[contractevent(data_format = "vec")]
+pub struct UnstakeRequested {
+    #[topic]
+    pub source: Address,
+    pub amount: i128,
+    pub unlock_time: u64,
+}
+
+#[contractevent(data_format = "single-value")]
+pub struct StakeWithdrawn {
+    #[topic]
+    pub source: Address,
+    pub amount: i128,
 }
 
 // ── Governance ────────────────────────────────────────────────────────────────

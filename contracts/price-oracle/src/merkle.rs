@@ -51,11 +51,20 @@ pub fn validate_string_len(s: &String) -> Result<(), OracleError> {
 fn string_to_bytes(env: &Env, s: &String) -> Result<Bytes, OracleError> {
     let len = s.len() as usize;
     if len > MAX_STRING_LEN {
-        return Err(OracleError::AssetNameTooLong);
+        return Bytes::new(env);
     }
     let mut buf = [0u8; MAX_STRING_LEN];
     s.copy_into_slice(&mut buf[..len]);
-    Ok(Bytes::from_slice(env, &buf[..len]))
+    Bytes::from_slice(env, &buf[..len])
+}
+
+/// Reject asset/source strings too long to encode in a leaf hash
+/// (Issue #568).  Called at every submission boundary before hashing.
+pub fn validate_string_len(s: &String) -> Result<(), OracleError> {
+    if s.len() as usize > MAX_STRING_LEN {
+        return Err(OracleError::AssetNameTooLong);
+    }
+    Ok(())
 }
 
 // -- Leaf encoding -----------------------------------------------------------------

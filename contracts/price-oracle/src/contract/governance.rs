@@ -46,6 +46,7 @@ pub(crate) fn action_kind(env: &Env, action: &ProposalAction) -> Symbol {
         ProposalAction::UpdateAssetDecimals(_, _) => Symbol::new(env, "update_decimals"),
         ProposalAction::RebaseFeed(_) => Symbol::new(env, "rebase_feed"),
         ProposalAction::CommitFeedCatalog(_, _) => Symbol::new(env, "commit_catalog"),
+        ProposalAction::SlashSource(_, _, _) => Symbol::new(env, "slash_source"),
     }
 }
 
@@ -266,45 +267,6 @@ pub(crate) fn execute_proposal(
 
 /// Cancel a proposal.  Only the original proposer or any current signer may
 /// cancel.  A cancelled proposal cannot be approved or executed.
-pub(crate) fn cancel_proposal(
-    env: &Env,
-    caller: &Address,
-    proposal_id: u32,
-) -> Result<(), OracleError> {
-    caller.require_auth();
-
-    let config = storage::get_multisig_config(env).ok_or(OracleError::MultiSigNotInitialized)?;
-
-    let mut proposal =
-        storage::get_multisig_proposal(env, proposal_id).ok_or(OracleError::ProposalNotFound)?;
-
-    if proposal.executed == 1 {
-        return Err(OracleError::ProposalAlreadyExecuted);
-    }
-
-    if proposal.cancelled == 1 {
-        return Err(OracleError::ProposalCancelledError);
-    }
-
-    // Must be the proposer or a current signer.
-    let is_proposer = &proposal.proposer == caller;
-    let is_signer = utils::vec_contains_address(&config.signers, caller);
-    if !is_proposer && !is_signer {
-        return Err(OracleError::NotASigner);
-    }
-
-    proposal.cancelled = 1;
-    storage::set_multisig_proposal(env, &proposal);
-
-    MultiSigCancelled {
-        proposal_id,
-        cancelled_by: caller.clone(),
-    }
-    .publish(env);
-
-    Ok(())
-}
-
 pub(crate) fn get_proposal(env: &Env, proposal_id: u32) -> Option<MultiSigProposal> {
     storage::get_multisig_proposal(env, proposal_id)
 }
@@ -460,6 +422,9 @@ pub(crate) fn apply_proposal_action(
             if config.signers.len() >= MAX_SIGNERS {
                 return Err(OracleError::TooManySigners);
             }
+            if utils::vec_contains_address(&config.signers, new_signer) {
+                return Err(OracleError::DuplicateSigner);
+            }
             config.signers.push_back(new_signer.clone());
             // threshold remains valid: adding a signer cannot violate threshold <= len
             storage::set_multisig_config(env, &config);
@@ -597,6 +562,10 @@ pub(crate) fn apply_proposal_action(
                 timestamp: env.ledger().timestamp(),
             }
             .publish(env);
+        }
+        // Issue #1080 — the only path that can slash stake.
+        ProposalAction::SlashSource(source, amount, reason) => {
+            crate::contract::submission::execute_slash(env, source, *amount, reason)?;
         }
         // #563 — governance-token-path variants are hard failures here
         ProposalAction::SetAdmin(_)

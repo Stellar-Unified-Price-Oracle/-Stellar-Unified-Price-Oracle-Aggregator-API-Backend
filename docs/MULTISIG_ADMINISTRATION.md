@@ -283,3 +283,20 @@ auditable action. Every emergency execution is written to the audit log
 
 See `contracts/price-oracle/src/errors.rs` for the full list and
 `api/src/infrastructure/catalog.ts` for HTTP status mappings.
+
+## 9. Slashing stake (Issue #1080)
+
+Slashing is a multisig proposal action, `ProposalAction::SlashSource(source,
+amount, reason)`. The direct `slash` entrypoint no longer moves funds: it
+returns `SlashRequiresMultisig` (64) so a bare admin key cannot slash.
+Create the proposal as a signer, collect threshold approvals, then execute;
+execution transfers the slashed amount immediately to the treasury
+configured at execution time (`set_stake_treasury`) and emits
+`source_slashed` with `(slashed, destination)` so the slash is auditable
+from events alone. There is no held or claimable slashed balance:
+rotating the treasury only affects future slashes, so no `claim_slashed`
+step exists or is needed.
+
+Sources exit stake through `request_unstake` / `withdraw_stake`
+(Issue #1079) with a 7-day unbonding period during which the stake
+remains slashable, including via a `SlashSource` proposal.
