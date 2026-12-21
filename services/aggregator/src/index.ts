@@ -58,6 +58,7 @@ import { flushDailyCounts } from './infrastructure/cost-model';
 import { getVaultClient } from '@stellar-oracle/vault-client';
 import {
   enforceStartupCardinalityBudget,
+  incAnomaly,
   setAllowedAssets,
   setAllowedSources,
 } from './observability/cardinality';
@@ -71,7 +72,6 @@ import {
 // endpoint (prom-client) collects the canonical Prometheus metrics.
 const internalCounters = {
   priceUpdates: new Map<string, number>(),
-  anomalies: new Map<string, number>(),
 };
 
 function incPriceUpdate(asset: string, source: string): void {
@@ -79,14 +79,8 @@ function incPriceUpdate(asset: string, source: string): void {
   internalCounters.priceUpdates.set(key, (internalCounters.priceUpdates.get(key) ?? 0) + 1);
 }
 
-function incAnomaly(asset: string, method: string): void {
-  const key = `${asset}:${method}`;
-  internalCounters.anomalies.set(key, (internalCounters.anomalies.get(key) ?? 0) + 1);
-}
-
-// #889/#890/#893 — last successfully persisted history timestamp per asset and
-// source, so skipped samples are reported with the size of the gap they open
-// for that source; another source still writing must not mask it.
+// #889/#890/#893 — last successfully persisted history timestamp per asset, so
+// skipped samples can be reported with the size of the gap they open.
 const lastPersistedHistoryAt = new Map<string, number>();
 const historySourceKey = (asset: string, source: string) => `${asset}|${source}`;
 // Repeated cached observations are not re-stored on the database path either.

@@ -472,6 +472,13 @@ export const maintenanceWindowActive = new client.Gauge({
 });
 
 
+export const anomaliesDetectedTotal = new client.Counter({
+  name: 'anomalies_detected_total',
+  help: 'Price anomalies flagged by the anomaly detector, by asset and detection method',
+  labelNames: ['asset', 'method'],
+  registers: [register],
+});
+
 // Issue #707 — provider semantic drift detection metrics
 export const providerDriftDetected = new client.Gauge({
   name: 'provider_drift_detected',

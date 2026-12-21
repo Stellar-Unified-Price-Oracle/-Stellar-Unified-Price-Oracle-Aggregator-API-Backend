@@ -7,6 +7,7 @@ resources:
   - namespace.yaml
   - ../../base
   - ../../cost-optimization
+  - networkpolicy-fqdn.yaml
 
 patches:
   - path: configmap-patch.yaml

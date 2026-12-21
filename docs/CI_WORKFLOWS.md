@@ -29,12 +29,12 @@ workflow file is not listed here, is listed twice, or is missing
 | `backup-restore-test.yml` | Scheduled drill | Data platform | Backup and restore rehearsal; records outcome issue + artifact | weekly, manual |
 | `blue-green-deploy.yml` | Post-merge verification | Release engineering | Blue/green deployment path after merge or manual dispatch | push `main`, manual |
 | `chaos-engineering.yml` | Scheduled drill | Reliability | Chaos hypotheses against staging; report artifact | path-filtered PR/push, schedule, manual |
-| `ci.yml` | Blocking gate | CI maintainers | The authoritative PR gate: cost, price correctness, config contracts, aggregator, API, contract verification, fuzz, kustomize, benchmark | PR, push, nightly |
+| `ci.yml` | Blocking gate | CI maintainers | The authoritative PR gate: cost, price correctness, config contracts, aggregator, API, contract verification, fuzz, Prometheus rule tests, kustomize, benchmark | PR, push, nightly |
 | `create-actions-from-postmortem.yml` | Reporting | Incident commander | Turns a postmortem checklist into tracked action issues | issue comment |
 | `dependabot-auto-merge.yml` | Reporting | Repo maintainers | Enables auto-merge for eligible dependency PRs; does not replace `ci.yml` | PR events |
 | `deploy.yml` | Post-merge verification | Release engineering | Builds/signs images and deploys staging; production is manual dispatch | push `main`/`develop`, manual |
 | `disaster-recovery-drill.yml` | Scheduled drill | SRE / DR owner | The single DR pipeline: script validation, recovery tiers, and the regional failover scenario (consolidated from `dr-drill.yml`) | path-filtered PR/push, quarterly, manual |
-| `egress-allowlist.yml` | Blocking gate | Security / platform | Fails PRs that add unapproved egress destinations; nightly drift check | path-filtered PR/push, nightly |
+| `egress-allowlist.yml` | Blocking gate | Security / platform | Generated egress policies must match `config/egress-allowlist.json` and the configured endpoints; nightly check that every allowlisted FQDN resolves | path-filtered PR/push, nightly |
 | `history-gap-detection.yml` | Reporting | Data platform | Detects and reports missing history windows | hourly, manual |
 | `incident-to-postmortem.yml` | Reporting | Incident commander | Opens a postmortem from a labelled incident | issue labelled |
 | `k8s-validation.yml` | Blocking gate | Platform | Validates Kubernetes manifests and chaos manifests on path-filtered PRs | path-filtered PR/push |
