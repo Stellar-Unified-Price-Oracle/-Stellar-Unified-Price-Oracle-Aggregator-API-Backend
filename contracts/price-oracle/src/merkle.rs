@@ -102,7 +102,7 @@ pub fn hash_leaf_for_committer(
     buf.push_back(LEAF_DOMAIN_TAG);
 
     // Asset string bytes
-    buf.append(&string_to_bytes(env, &entry.asset));
+    buf.append(&string_to_bytes(env, &entry.asset)?);
     // Separator
     buf.push_back(0x00);
     let price_bytes = entry.price.to_be_bytes();

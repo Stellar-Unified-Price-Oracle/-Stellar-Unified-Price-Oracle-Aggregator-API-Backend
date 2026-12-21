@@ -16,13 +16,28 @@ pub struct AssetPrice {
     pub asset: String,
     pub price: i128,
     pub decimals: u32,
+    /// Explicit quote currency for this feed (Issue #1074), e.g. "USD"/"XLM".
+    pub quote: String,
     pub price_usd: Option<i128>,
+    /// Why `price_usd` is `None`, when it is (Issue #1074).
+    pub price_usd_status: UsdConversionStatus,
     pub timestamp: u64,
     pub source: Address,
     /// Issue #1085: number of sources that contributed to *this* value
     /// (1 for a single-source submission), not the registry size.
     pub num_sources: u32,
     pub is_trusted: bool,
+}
+
+/// Outcome of converting a quoted price to USD (Issue #1074). Distinguishes
+/// "no conversion path" from arithmetic overflow instead of collapsing both
+/// into `None`.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum UsdConversionStatus {
+    Ok,
+    NoConversionPath,
+    Overflow,
 }
 
 #[contracttype]
@@ -94,7 +109,7 @@ pub struct PriceSnapshot {
     pub snapshot_version: u32,
     /// Evidence binding the price to its inputs; `None` when the contract is
     /// not configured to emit evidence for this asset.
-    pub evidence: Option<PriceEvidence>,
+    pub evidence_hash: Option<BytesN<32>>,
 }
 
 /// Version of the `PriceSnapshot` layout. Bumped whenever fields are added,
@@ -134,6 +149,11 @@ pub struct PriceEvidence {
     /// Hash of the attestation record (e.g. signed source set) backing the
     /// evidence, when the deployment uses attestations.
     pub attestation_hash: Option<BytesN<32>>,
+    /// Asset/price this evidence attests to, so it is self-contained.
+    pub asset: String,
+    pub price: i128,
+    pub decimals: u32,
+    pub timestamp: u64,
 }
 
 /// How multiple source submissions were combined into the published price.

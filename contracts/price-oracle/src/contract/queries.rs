@@ -84,6 +84,12 @@ pub(crate) fn get_price_snapshot(
         utils::calculate_usd_price(env, &data_point.asset, data_point.price, data_point.decimals);
     let evidence = build_evidence(env, &data_point, policy_version);
 
+    let (price_usd, _status) = utils::calculate_usd_price_detailed(
+        env,
+        &data_point.asset,
+        data_point.price,
+        data_point.decimals,
+    );
     Ok(Some(PriceSnapshot {
         asset: data_point.asset.clone(),
         price: data_point.price,
@@ -186,14 +192,21 @@ pub(crate) fn get_price(
     let num_sources = 1;
     let is_trusted = storage::is_trusted_asset(env, asset);
 
-    let price_usd =
-        utils::calculate_usd_price(env, &data_point.asset, data_point.price, data_point.decimals);
+    let quote = storage::get_feed_quote(env, &data_point.asset);
+    let (price_usd, price_usd_status) = utils::calculate_usd_price_detailed(
+        env,
+        &data_point.asset,
+        data_point.price,
+        data_point.decimals,
+    );
 
     Ok(Some(AssetPrice {
         asset: data_point.asset,
         price: data_point.price,
         decimals: data_point.decimals,
+        quote,
         price_usd,
+        price_usd_status,
         timestamp: data_point.timestamp,
         source: data_point.source,
         num_sources,

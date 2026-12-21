@@ -9,7 +9,7 @@ use soroban_sdk::{Address, Env, String, Vec};
 
 use crate::errors::OracleError;
 use crate::storage;
-use crate::types::{PriceDataPoint, SourceReputation};
+use crate::types::{PriceDataPoint, SourceReputation, UsdConversionStatus};
 
 // Basis points threshold below which a submission is counted as accurate for reputation.
 pub const REPUTATION_ACCURACY_THRESHOLD_BPS: u128 = 2000; // 20%
@@ -21,25 +21,11 @@ pub const REPUTATION_DECAY_DENOMINATOR: u32 = 100;
 
 // ── History ──────────────────────────────────────────────────────────────────
 
-/// Append a data point to an asset's price history, capping it at
-/// storage::MAX_HISTORY_LEN to keep the persistent-storage entry size bounded.
+/// Append a data point to an asset's ring-buffer history (Issue #1071).
+/// Writes exactly one history slot plus the ring meta: O(1) in history
+/// length, instead of rewriting a whole Vec<PriceDataPoint> per submission.
 pub fn append_history(env: &Env, asset: &String, data_point: PriceDataPoint) {
-    let mut history = storage::get_price_history(env, asset);
-    if history.len() >= storage::MAX_HISTORY_LEN {
-        // Drop the oldest entry (index 0) by rebuilding from index 1.
-        // Soroban Vec has no remove(), so we shift manually.
-        let mut trimmed: Vec<PriceDataPoint> = Vec::new(env);
-        for i in 1..history.len() {
-            if let Some(dp) = history.get(i) {
-                trimmed.push_back(dp);
-            }
-        }
-        trimmed.push_back(data_point);
-        storage::set_price_history(env, asset, &trimmed);
-    } else {
-        history.push_back(data_point);
-        storage::set_price_history(env, asset, &history);
-    }
+    storage::append_price_history(env, asset, &data_point);
 }
 
 // ── Issue #69 — deviation helper ─────────────────────────────────────────────
@@ -358,16 +344,34 @@ pub fn calculate_usd_price(env: &Env, asset: &String, price: i128, decimals: u32
     if asset == &xlm {
         return Some(price);
     }
-
-    let usdc = String::from_str(env, "USDC");
-    if asset == &usdc {
-        return 10i128.checked_pow(decimals);
+    // A feed quoted in itself (other than USD) has no USD path.
+    if &quote == asset {
+        return (None, UsdConversionStatus::NoConversionPath);
     }
+    let quote_feed = match storage::get_latest_price(env, &quote) {
+        Some(dp) => dp,
+        None => return (None, UsdConversionStatus::NoConversionPath),
+    };
+    if storage::get_feed_quote(env, &quote) != String::from_str(env, "USD") {
+        return (None, UsdConversionStatus::NoConversionPath);
+    }
+    let divisor = match 10i128.checked_pow(quote_feed.decimals) {
+        Some(d) => d,
+        None => return (None, UsdConversionStatus::Overflow),
+    };
+    match price
+        .checked_mul(quote_feed.price)
+        .and_then(|v| v.checked_div(divisor))
+    {
+        Some(v) => (Some(v), UsdConversionStatus::Ok),
+        None => (None, UsdConversionStatus::Overflow),
+    }
+}
 
-    let xlm_price = storage::get_latest_price(env, &xlm)?;
-    let scale = decimals.saturating_add(xlm_price.decimals);
-    let divisor = 10i128.checked_pow(scale)?;
-    price.checked_mul(xlm_price.price)?.checked_div(divisor)
+/// Compatibility wrapper; new callers should use the detailed form so
+/// overflow and no-conversion-path are distinguishable.
+pub fn calculate_usd_price(env: &Env, asset: &String, price: i128, decimals: u32) -> Option<i128> {
+    calculate_usd_price_detailed(env, asset, price, decimals).0
 }
 
 // ── Address collections ──────────────────────────────────────────────────────

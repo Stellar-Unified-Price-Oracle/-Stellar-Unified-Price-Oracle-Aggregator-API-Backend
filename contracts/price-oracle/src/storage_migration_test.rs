@@ -32,7 +32,7 @@ mod tests_storage_migration {
         client.submit_price(&oracle, &asset, &100_000_000i128, &7u32, &timestamp);
 
         // Read the price before migration
-        let price_before: AssetPrice = client.get_price(&asset).expect("price should exist");
+        let price_before: AssetPrice = client.get_price(&oracle, &asset).expect("price should exist");
         assert_eq!(price_before.price, 100_000_000);
         assert_eq!(price_before.decimals, 7);
         assert_eq!(price_before.timestamp, timestamp);
@@ -49,14 +49,14 @@ mod tests_storage_migration {
             client.submit_price(
                 &oracle,
                 &asset,
-                &(100_000_000 + i as i128)i128,
+                &(100_000_000i128 + i as i128),
                 &8u32,
                 &(timestamp + i as u64),
             );
         }
 
         // Read latest price
-        let latest: AssetPrice = client.get_price(&asset).expect("price should exist");
+        let latest: AssetPrice = client.get_price(&oracle, &asset).expect("price should exist");
         assert_eq!(latest.price, 100_000_002);
     }
 
@@ -71,7 +71,7 @@ mod tests_storage_migration {
             client.submit_price(
                 &oracle,
                 &asset,
-                &(50_000_000 + i as i128)i128,
+                &(50_000_000i128 + i as i128),
                 &18u32,
                 &(timestamp + i as u64),
             );
@@ -91,7 +91,7 @@ mod tests_storage_migration {
 
     #[test]
     fn test_migration_preserves_asset_list() {
-        let (env, client, admin, oracle) = setup();
+        let (env, client, _admin, oracle) = setup();
 
         // Add multiple assets
         let assets = vec![
@@ -104,16 +104,16 @@ mod tests_storage_migration {
             client.submit_price(
                 &oracle,
                 asset,
-                &(100_000_000 + i as i128)i128,
+                &(100_000_000i128 + i as i128),
                 &(7 + i as u32),
                 &(1000u64 + i as u64),
             );
         }
 
         // Verify all assets are readable
-        let xlm = client.get_price(&assets[0]).expect("XLM should exist");
-        let btc = client.get_price(&assets[1]).expect("BTC should exist");
-        let eth = client.get_price(&assets[2]).expect("ETH should exist");
+        let xlm = client.get_price(&oracle, &assets[0]).expect("XLM should exist");
+        let btc = client.get_price(&oracle, &assets[1]).expect("BTC should exist");
+        let eth = client.get_price(&oracle, &assets[2]).expect("ETH should exist");
 
         assert_eq!(xlm.asset, assets[0]);
         assert_eq!(btc.asset, assets[1]);
@@ -130,9 +130,9 @@ mod tests_storage_migration {
         client.submit_price(&oracle, &asset, &100_000_000i128, &6u32, &timestamp);
 
         // Read price multiple times (simulating repeated migration steps)
-        let price1 = client.get_price(&asset).expect("first read");
-        let price2 = client.get_price(&asset).expect("second read");
-        let price3 = client.get_price(&asset).expect("third read");
+        let price1 = client.get_price(&oracle, &asset).expect("first read");
+        let price2 = client.get_price(&oracle, &asset).expect("second read");
+        let price3 = client.get_price(&oracle, &asset).expect("third read");
 
         // All reads should return the same value
         assert_eq!(price1.price, price2.price);
@@ -151,7 +151,7 @@ mod tests_storage_migration {
             client.submit_price(
                 &oracle,
                 &asset,
-                &(40_000_000 + i as i128)i128,
+                &(40_000_000i128 + i as i128),
                 &2u32,
                 &(6000u64 + i as u64),
             );
@@ -162,7 +162,7 @@ mod tests_storage_migration {
         assert_eq!(history.len(), 10);
 
         // Verify each entry is intact
-        for (i, entry) in (0..history.len()).enumerate() {
+        for i in 0..history.len() {
             let e = history.get(i).expect("should have entry");
             assert_eq!(e.price, 40_000_000 + i as i128);
         }

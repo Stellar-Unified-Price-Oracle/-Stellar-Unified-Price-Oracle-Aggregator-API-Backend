@@ -348,7 +348,7 @@ impl GovernanceContract {
     /// every GovernanceProposal, which live in instance storage). Permissionless
     /// for the same reason as PriceOracleContract's extend_instance_ttl.
     pub fn extend_instance_ttl(env: Env, threshold: u32, extend_to: u32) {
-        storage::extend_instance_ttl(&env, threshold, extend_to);
+        let _ = storage::extend_instance_ttl(&env, &env.current_contract_address(), threshold, extend_to);
     }
 }
 

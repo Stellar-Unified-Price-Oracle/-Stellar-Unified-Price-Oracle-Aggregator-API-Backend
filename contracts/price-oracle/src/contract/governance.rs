@@ -412,7 +412,6 @@ pub(crate) fn apply_proposal_action(
             }
             .publish(env);
         }
-        // #562 — validate the resulting config before writing it
         ProposalAction::AddSigner(new_signer) => {
             let mut config =
                 storage::get_multisig_config(env).ok_or(OracleError::MultiSigNotInitialized)?;
@@ -568,10 +567,7 @@ pub(crate) fn apply_proposal_action(
             crate::contract::submission::execute_slash(env, source, *amount, reason)?;
         }
         // #563 — governance-token-path variants are hard failures here
-        ProposalAction::SetAdmin(_)
-        | ProposalAction::AddOracleSource(_, _)
-        | ProposalAction::RemoveOracleSource(_)
-        | ProposalAction::UpdateGovernanceConfig(_) => {
+        ProposalAction::UpdateGovernanceConfig(_) => {
             return Err(OracleError::UnsupportedProposalAction);
         }
     }

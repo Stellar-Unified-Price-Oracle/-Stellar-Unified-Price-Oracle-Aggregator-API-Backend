@@ -9,7 +9,7 @@
 //           explicit `admin` parameter, call storage::verify_admin, and
 //           return Result<(), OracleError> so rejection surfaces an error code.
 
-use soroban_sdk::{token, Address, BytesN, Env, String};
+use soroban_sdk::{token, Address, BytesN, Env, String, Symbol, Vec};
 
 use crate::errors::OracleError;
 use soroban_sdk::Symbol;
@@ -349,6 +349,7 @@ pub(crate) fn pause_feed(
     admin.require_auth();
     storage::verify_admin(env, admin)?;
     storage::set_feed_paused(env, asset, true);
+    let _ = reason;
     FeedPaused {
         asset: asset.clone(),
         signer: admin.clone(),
@@ -389,6 +390,7 @@ pub(crate) fn pause_write_path(
     admin.require_auth();
     storage::verify_admin(env, admin)?;
     storage::set_write_path_paused(env, path, true);
+    let _ = reason;
     WritePathPaused {
         path: write_path_symbol(env, path),
         signer: admin.clone(),

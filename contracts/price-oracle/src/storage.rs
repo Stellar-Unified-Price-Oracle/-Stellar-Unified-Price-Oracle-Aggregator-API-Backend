@@ -1,4 +1,24 @@
-use soroban_sdk::{Address, Bytes, BytesN, Env, String, Vec};
+// Storage layout (Issues #1071, #1072, #1073).
+//
+// Instance storage holds only fixed-size configuration: admin, pause flags,
+// thresholds, nonces, counters, fee config, multisig/governance config,
+// pending upgrade/canary, feed-catalog commitment and policy version. Its
+// size does not depend on the number of assets, sources or batches.
+//
+// Everything that grows with assets/sources/batches/proposals lives in
+// persistent storage under per-entity keys with per-key TTL extension:
+// latest price, asset index entries, feed quote/trusted/paused flags, ring
+// history slots, source authorization/name/reputation/stake, whitelist,
+// batch roots/sizes/applied-leaf bitmap words, proposals and votes.
+//
+// Migration from the pre-#1073 layout is lazy and lossless: reads fall back
+// to the legacy instance entry, writes go to persistent storage and remove
+// the legacy instance entry. `migrate_legacy_state` (admin entrypoint
+// `migrate_storage`) moves entries eagerly for a bounded list of
+// assets/sources/batches, and price-history vectors / applied-leaf vectors
+// are converted to the ring / bitmap on first write (or by that migration).
+
+use soroban_sdk::{Address, Bytes, BytesN, Env, IntoVal, String, TryFromVal, Val, Vec};
 
 use crate::errors::OracleError;
 use crate::types::{
@@ -6,18 +26,79 @@ use crate::types::{
     MultiSigConfig, MultiSigProposal, PriceDataPoint, SourceReputation,
 };
 
-// Maximum number of historical data points kept per asset.
-// Older entries beyond this cap are dropped on each write, keeping instance
-// storage size bounded and preventing unbounded ledger-entry growth.
 pub const MAX_HISTORY_LEN: u32 = 100;
+/// Issue #1072 — hard cap on leaves per batch so the applied-leaf bitmap is
+/// bounded (MAX_BATCH_SIZE / 64 words). `submit_batch` rejects larger sizes.
+pub const MAX_BATCH_SIZE: u32 = 1024;
+pub const RETAINED_BATCH_ROOTS: u64 = 16;
+pub const ADMIN_TRANSFER_WINDOW_SECONDS: u64 = 259_200; // 3 days
 
-// ── Admin ─────────────────────────────────────────────────────────────────────
+// Persistent-entry TTL floor / extension target in ledgers (~5s/ledger):
+// floor ~7 days, extended to ~90 days.
+pub const TTL_FLOOR_LEDGERS: u32 = 120_960;
+pub const TTL_EXTEND_TO_LEDGERS: u32 = 1_555_200;
+pub const MIN_TTL_THRESHOLD_LEDGERS: u32 = 17_280; // ~24 hours
+pub const MAX_TTL_EXTEND_TO_LEDGERS: u32 = 3_110_400; // ~180 days
+
+// ── Persistent helpers with legacy-instance fallback ─────────────────────────
+
+fn persist_set<V>(env: &Env, key: &DataKey, value: &V)
+where
+    V: IntoVal<Env, Val>,
+{
+    env.storage().persistent().set(key, value);
+    env.storage()
+        .persistent()
+        .extend_ttl(key, TTL_FLOOR_LEDGERS, TTL_EXTEND_TO_LEDGERS);
+    // Drop any pre-#1073 instance copy so instance size actually shrinks.
+    env.storage().instance().remove(key);
+}
+
+fn persist_get<V>(env: &Env, key: &DataKey) -> Option<V>
+where
+    V: TryFromVal<Env, Val>,
+{
+    env.storage()
+        .persistent()
+        .get(key)
+        .or_else(|| env.storage().instance().get(key))
+}
+
+fn persist_has(env: &Env, key: &DataKey) -> bool {
+    env.storage().persistent().has(key) || env.storage().instance().has(key)
+}
+
+fn persist_remove(env: &Env, key: &DataKey) {
+    env.storage().persistent().remove(key);
+    env.storage().instance().remove(key);
+}
+
+/// Move one legacy instance entry to persistent storage. Returns true when
+/// an entry was moved.
+fn migrate_key<V>(env: &Env, key: &DataKey) -> bool
+where
+    V: TryFromVal<Env, Val> + IntoVal<Env, Val>,
+{
+    if env.storage().persistent().has(key) {
+        let had_legacy = env.storage().instance().has(key);
+        env.storage().instance().remove(key);
+        return had_legacy;
+    }
+    match env.storage().instance().get::<DataKey, V>(key) {
+        Some(value) => {
+            persist_set(env, key, &value);
+            true
+        }
+        None => false,
+    }
+}
+
+// ── Admin / fixed-size instance config ───────────────────────────────────────
 
 pub fn set_admin(env: &Env, admin: &Address) {
     env.storage().instance().set(&DataKey::Admin, admin);
 }
 
-/// True once `set_admin` has been called (i.e. the contract is initialized).
 pub fn has_admin(env: &Env) -> bool {
     env.storage().instance().has(&DataKey::Admin)
 }
@@ -41,9 +122,6 @@ pub fn verify_admin(env: &Env, admin: &Address) -> Result<(), OracleError> {
     Ok(())
 }
 
-// Issue #565 — Two-step admin handover
-pub const ADMIN_TRANSFER_WINDOW_SECONDS: u64 = 259_200; // 3 days (72 hours)
-
 pub fn set_pending_admin(env: &Env, pending: &Address, deadline: u64) {
     env.storage()
         .instance()
@@ -58,66 +136,53 @@ pub fn clear_pending_admin(env: &Env) {
     env.storage().instance().remove(&DataKey::PendingAdmin);
 }
 
-// ── Issue #379 — multi-region aware emergency pause ────────────────────────────
-
 pub fn set_paused(env: &Env, paused: bool) {
     env.storage().instance().set(&DataKey::Paused, &paused);
 }
 
 pub fn is_paused(env: &Env) -> bool {
-    env.storage()
-        .instance()
-        .get(&DataKey::Paused)
-        .unwrap_or(false)
+    env.storage().instance().get(&DataKey::Paused).unwrap_or(false)
 }
 
-// ── Issue #731 — selective (per-feed / per-write-path) pause flags ────────────
-//
-// The global `Paused` flag above is all-or-nothing: resuming it re-enables
-// every write path at once.  These finer-grained flags let an operator pause
-// (and later recover) a single feed or a single write path while leaving
-// unrelated paths untouched.  A path is considered paused when *either* the
-// global flag or its own flag is set, so recovery of a selective pause can
-// never implicitly lift a global pause (and vice versa).
-
-/// Pause or resume a single feed (identified by asset symbol).
+/// Per-feed pause flag: grows with feeds, so persistent (Issue #1073).
 pub fn set_feed_paused(env: &Env, feed: &String, paused: bool) {
-    env.storage()
-        .instance()
-        .set(&DataKey::FeedPaused(feed.clone()), &paused);
+    persist_set(env, &DataKey::FeedPaused(feed.clone()), &paused);
 }
 
-/// True when the feed has been explicitly paused.
 pub fn is_feed_paused(env: &Env, feed: &String) -> bool {
-    env.storage()
-        .instance()
-        .get(&DataKey::FeedPaused(feed.clone()))
-        .unwrap_or(false)
+    persist_get(env, &DataKey::FeedPaused(feed.clone())).unwrap_or(false)
 }
 
-/// True when writes for this feed must be rejected, taking the global pause
-/// into account.
 pub fn is_feed_write_blocked(env: &Env, feed: &String) -> bool {
     is_paused(env) || is_feed_paused(env, feed)
 }
 
-/// Pause or resume a single write path (e.g. "submit_price", "apply_batch").
+/// Named write paths that can be selectively paused (Issue #731).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WritePath {
+    SubmitPrice,
+    SubmitBatch,
+    ApplyBatchEntry,
+}
+
+impl WritePath {
+    pub fn key(&self, env: &Env) -> String {
+        match self {
+            WritePath::SubmitPrice => String::from_str(env, "submit_price"),
+            WritePath::SubmitBatch => String::from_str(env, "submit_batch"),
+            WritePath::ApplyBatchEntry => String::from_str(env, "apply_batch_entry"),
+        }
+    }
+}
+
 pub fn set_write_path_paused(env: &Env, path: &String, paused: bool) {
-    env.storage()
-        .instance()
-        .set(&DataKey::WritePathPaused(path.clone()), &paused);
+    persist_set(env, &DataKey::WritePathPaused(path.clone()), &paused);
 }
 
-/// True when the write path has been explicitly paused.
 pub fn is_write_path_paused(env: &Env, path: &String) -> bool {
-    env.storage()
-        .instance()
-        .get(&DataKey::WritePathPaused(path.clone()))
-        .unwrap_or(false)
+    persist_get(env, &DataKey::WritePathPaused(path.clone())).unwrap_or(false)
 }
 
-/// True when writes through this path must be rejected, taking the global
-/// pause into account.
 pub fn is_write_path_blocked(env: &Env, path: &String) -> bool {
     is_paused(env) || is_write_path_paused(env, path)
 }
@@ -166,9 +231,7 @@ pub fn set_previous_implementation(env: &Env, implementation: &Address) {
 }
 
 pub fn get_previous_implementation(env: &Env) -> Option<Address> {
-    env.storage()
-        .instance()
-        .get(&DataKey::PreviousImplementation)
+    env.storage().instance().get(&DataKey::PreviousImplementation)
 }
 
 pub fn set_contract_version(env: &Env, version: u32) {
@@ -184,7 +247,6 @@ pub fn get_contract_version(env: &Env) -> u32 {
         .unwrap_or(0)
 }
 
-// Issue #68 — storage layout version for migration safety
 pub fn set_storage_layout_version(env: &Env, version: u32) {
     env.storage()
         .instance()
@@ -198,26 +260,31 @@ pub fn get_storage_layout_version(env: &Env) -> u32 {
         .unwrap_or(1)
 }
 
-pub fn is_authorized_source(env: &Env, source: &Address) -> bool {
+pub fn set_policy_version(env: &Env, version: u32) {
     env.storage()
         .instance()
-        .has(&DataKey::Source(source.clone()))
+        .set(&DataKey::PolicyVersion, &version);
+}
+
+pub fn get_policy_version(env: &Env) -> u32 {
+    env.storage()
+        .instance()
+        .get(&DataKey::PolicyVersion)
+        .unwrap_or(1)
+}
+
+// ── Sources (per-source: persistent) ─────────────────────────────────────────
+
+pub fn is_authorized_source(env: &Env, source: &Address) -> bool {
+    persist_has(env, &DataKey::Source(source.clone()))
 }
 
 pub fn add_source(env: &Env, source: &Address, name: &String) {
     let key = DataKey::Source(source.clone());
-    let already_present = env.storage().instance().has(&key);
-
-    // Write the authorization flag.
-    env.storage().instance().set(&key, &true);
-
-    // Only write the name and bump the counter on the first registration.
-    // Re-registering an existing source is a no-op for count and name,
-    // saving two storage writes on the common "re-add" path.
+    let already_present = persist_has(env, &key);
+    persist_set(env, &key, &true);
     if !already_present {
-        env.storage()
-            .instance()
-            .set(&DataKey::SourceName(source.clone()), name);
+        persist_set(env, &DataKey::SourceName(source.clone()), name);
         let count = get_source_count(env);
         env.storage()
             .instance()
@@ -227,13 +294,11 @@ pub fn add_source(env: &Env, source: &Address, name: &String) {
 
 pub fn remove_source(env: &Env, source: &Address) {
     let key = DataKey::Source(source.clone());
-    if !env.storage().instance().has(&key) {
+    if !persist_has(env, &key) {
         return;
     }
-    env.storage().instance().remove(&key);
-    env.storage()
-        .instance()
-        .remove(&DataKey::SourceName(source.clone()));
+    persist_remove(env, &key);
+    persist_remove(env, &DataKey::SourceName(source.clone()));
     let count = get_source_count(env);
     if count > 0 {
         env.storage()
@@ -249,17 +314,43 @@ pub fn get_source_count(env: &Env) -> u32 {
         .unwrap_or(0)
 }
 
-// ── Price data ────────────────────────────────────────────────────────────────
+// ── Asset index (per-asset entries: persistent; count: instance) ─────────────
 
-pub fn set_latest_price(env: &Env, asset: &String, data_point: &PriceDataPoint) {
-    let is_new = !env
+fn get_asset_count(env: &Env) -> Option<u32> {
+    env.storage().instance().get(&DataKey::AssetCount)
+}
+
+/// Convert the legacy `AllAssets` instance Vec into per-index persistent
+/// entries, once. No-op when the index already exists.
+fn materialize_asset_index(env: &Env) {
+    if get_asset_count(env).is_some() {
+        env.storage().instance().remove(&DataKey::AllAssets);
+        return;
+    }
+    let legacy: Vec<String> = env
         .storage()
         .instance()
-        .has(&DataKey::LatestPrice(asset.clone()));
-
+        .get(&DataKey::AllAssets)
+        .unwrap_or_else(|| Vec::new(env));
+    for i in 0..legacy.len() {
+        if let Some(asset) = legacy.get(i) {
+            persist_set(env, &DataKey::AssetIndex(i), &asset);
+        }
+    }
     env.storage()
         .instance()
-        .set(&DataKey::LatestPrice(asset.clone()), data_point);
+        .set(&DataKey::AssetCount, &legacy.len());
+    env.storage().instance().remove(&DataKey::AllAssets);
+}
+
+fn register_asset(env: &Env, asset: &String) {
+    materialize_asset_index(env);
+    let count = get_asset_count(env).unwrap_or(0);
+    persist_set(env, &DataKey::AssetIndex(count), asset);
+    env.storage()
+        .instance()
+        .set(&DataKey::AssetCount, &(count + 1));
+}
 
     if is_new {
         // Issue #1084: AllAssets lives in persistent storage, not instance
@@ -276,29 +367,170 @@ pub fn set_latest_price(env: &Env, asset: &String, data_point: &PriceDataPoint) 
 }
 
 pub fn get_latest_price(env: &Env, asset: &String) -> Option<PriceDataPoint> {
+    persist_get(env, &DataKey::LatestPrice(asset.clone()))
+}
+
+/// Explicit quote currency for a feed (Issue #1074). Feeds that were never
+/// configured default to "USD", matching the aggregator, which queries every
+/// provider in USD terms.
+pub fn set_feed_quote(env: &Env, asset: &String, quote: &String) {
+    persist_set(env, &DataKey::FeedQuote(asset.clone()), quote);
+}
+
+pub fn get_feed_quote(env: &Env, asset: &String) -> String {
+    persist_get(env, &DataKey::FeedQuote(asset.clone()))
+        .unwrap_or_else(|| String::from_str(env, "USD"))
+}
+
+pub fn set_trusted_asset(env: &Env, asset: &String, trusted: bool) {
+    persist_set(env, &DataKey::TrustedAsset(asset.clone()), &trusted);
+}
+
+pub fn is_trusted_asset(env: &Env, asset: &String) -> bool {
+    persist_get(env, &DataKey::TrustedAsset(asset.clone())).unwrap_or(false)
+}
+
+pub fn set_deviation_threshold(env: &Env, threshold_bps: u32) {
     env.storage()
         .instance()
-        .get(&DataKey::LatestPrice(asset.clone()))
+        .set(&DataKey::DeviationThreshold, &threshold_bps);
 }
 
-// Price history is stored in *persistent* storage.
-// Instance storage is billed per ledger entry size on every transaction,
-// making large growing vecs very expensive.  Persistent storage charges for
-// access only when the entry is actually read or written.
-pub fn set_price_history(env: &Env, asset: &String, history: &Vec<PriceDataPoint>) {
+pub fn get_deviation_threshold(env: &Env) -> Option<u32> {
+    env.storage().instance().get(&DataKey::DeviationThreshold)
+}
+
+// ── Price history ring buffer (Issue #1071) ──────────────────────────────────
+//
+// Per asset: `HistorySlot(asset, idx)` persistent entries plus one
+// `HistoryMeta(asset) = (head, count)` where head is the next slot to write.
+// An append writes exactly one slot and the meta: O(1) in history length.
+// Reads of `limit` entries touch only `limit` slots. The legacy
+// `PriceHistory(asset) -> Vec<PriceDataPoint>` layout is converted lazily on
+// first write; reads before conversion serve the legacy vector.
+
+fn history_meta(env: &Env, asset: &String) -> Option<(u32, u32)> {
     env.storage()
         .persistent()
-        .set(&DataKey::PriceHistory(asset.clone()), history);
+        .get(&DataKey::HistoryMeta(asset.clone()))
 }
 
-pub fn get_price_history(env: &Env, asset: &String) -> Vec<PriceDataPoint> {
+fn legacy_history(env: &Env, asset: &String) -> Option<Vec<PriceDataPoint>> {
     env.storage()
         .persistent()
         .get(&DataKey::PriceHistory(asset.clone()))
-        .unwrap_or_else(|| Vec::new(env))
 }
 
-// Issue #376 & Issue #572 — TTL / rent extension with caller auth, bounds validation, and auditable events.
+/// Convert a legacy history vector into ring slots. Returns (head, count).
+fn migrate_legacy_history(env: &Env, asset: &String) -> (u32, u32) {
+    if let Some(meta) = history_meta(env, asset) {
+        return meta;
+    }
+    let legacy = match legacy_history(env, asset) {
+        Some(v) => v,
+        None => return (0, 0),
+    };
+    let len = legacy.len();
+    let start = len.saturating_sub(MAX_HISTORY_LEN);
+    let count = len - start;
+    for i in 0..count {
+        if let Some(dp) = legacy.get(start + i) {
+            persist_set(env, &DataKey::HistorySlot(asset.clone(), i), &dp);
+        }
+    }
+    let head = count % MAX_HISTORY_LEN;
+    persist_set(env, &DataKey::HistoryMeta(asset.clone()), &(head, count));
+    env.storage()
+        .persistent()
+        .remove(&DataKey::PriceHistory(asset.clone()));
+    (head, count)
+}
+
+/// O(1) append: one slot write + one meta write, independent of how many
+/// entries are already stored (after the one-time legacy conversion).
+pub fn append_price_history(env: &Env, asset: &String, data_point: &PriceDataPoint) {
+    let (head, count) = migrate_legacy_history(env, asset);
+    persist_set(env, &DataKey::HistorySlot(asset.clone(), head), data_point);
+    let next_head = (head + 1) % MAX_HISTORY_LEN;
+    let next_count = if count < MAX_HISTORY_LEN {
+        count + 1
+    } else {
+        MAX_HISTORY_LEN
+    };
+    persist_set(
+        env,
+        &DataKey::HistoryMeta(asset.clone()),
+        &(next_head, next_count),
+    );
+}
+
+/// Replace an asset's history with `history` (kept for compatibility;
+/// stores the newest MAX_HISTORY_LEN entries as ring slots).
+pub fn set_price_history(env: &Env, asset: &String, history: &Vec<PriceDataPoint>) {
+    let len = history.len();
+    let start = len.saturating_sub(MAX_HISTORY_LEN);
+    let count = len - start;
+    for i in 0..count {
+        if let Some(dp) = history.get(start + i) {
+            persist_set(env, &DataKey::HistorySlot(asset.clone(), i), &dp);
+        }
+    }
+    persist_set(
+        env,
+        &DataKey::HistoryMeta(asset.clone()),
+        &(count % MAX_HISTORY_LEN, count),
+    );
+    env.storage()
+        .persistent()
+        .remove(&DataKey::PriceHistory(asset.clone()));
+}
+
+/// Newest `limit` entries in chronological (oldest-first) order, reading
+/// only `limit` slots.
+pub fn get_price_history_limited(env: &Env, asset: &String, limit: u32) -> Vec<PriceDataPoint> {
+    let mut result = Vec::new(env);
+    if limit == 0 {
+        return result;
+    }
+    match history_meta(env, asset) {
+        Some((head, count)) => {
+            let take = limit.min(count);
+            // Oldest retained slot, then skip to the newest `take`.
+            let oldest = (head + MAX_HISTORY_LEN - count) % MAX_HISTORY_LEN;
+            let first = (oldest + (count - take)) % MAX_HISTORY_LEN;
+            for i in 0..take {
+                let idx = (first + i) % MAX_HISTORY_LEN;
+                if let Some(dp) = env
+                    .storage()
+                    .persistent()
+                    .get::<DataKey, PriceDataPoint>(&DataKey::HistorySlot(asset.clone(), idx))
+                {
+                    result.push_back(dp);
+                }
+            }
+            result
+        }
+        None => match legacy_history(env, asset) {
+            Some(legacy) => {
+                let len = legacy.len();
+                let start = len.saturating_sub(limit.min(MAX_HISTORY_LEN));
+                for i in start..len {
+                    if let Some(dp) = legacy.get(i) {
+                        result.push_back(dp);
+                    }
+                }
+                result
+            }
+            None => result,
+        },
+    }
+}
+
+/// Full retained history, chronological. Bounded by MAX_HISTORY_LEN slots.
+pub fn get_price_history(env: &Env, asset: &String) -> Vec<PriceDataPoint> {
+    get_price_history_limited(env, asset, MAX_HISTORY_LEN)
+}
+
 pub fn extend_price_history_ttl(
     env: &Env,
     caller: &Address,
@@ -313,27 +545,55 @@ pub fn extend_price_history_ttl(
     {
         return Err(OracleError::InvalidTtlBounds);
     }
-    let key = DataKey::PriceHistory(asset.clone());
-    if !env.storage().persistent().has(&key) {
+    if history_meta(env, asset).is_none() && legacy_history(env, asset).is_none() {
         return Err(OracleError::AssetNotFound);
     }
-    let prev_ttl = env.storage().persistent().get_ttl(&key);
-    if prev_ttl == 0 {
-        return Err(OracleError::TtlSubFloor);
-    }
-    env.storage().persistent().extend_ttl(&key, threshold, extend_to);
-    let new_ttl = env.storage().persistent().get_ttl(&key);
-    if new_ttl <= prev_ttl && prev_ttl < threshold {
-        return Err(OracleError::TtlSubFloor);
+    // Convert first so TTL extension covers the ring keys that will be read.
+    let (_head, count) = migrate_legacy_history(env, asset);
+    env.storage().persistent().extend_ttl(
+        &DataKey::HistoryMeta(asset.clone()),
+        threshold,
+        extend_to,
+    );
+    for i in 0..count {
+        env.storage().persistent().extend_ttl(
+            &DataKey::HistorySlot(asset.clone(), i),
+            threshold,
+            extend_to,
+        );
     }
     crate::events::TtlExtended {
         asset: asset.clone(),
         caller: caller.clone(),
-        previous_ttl: prev_ttl,
-        new_ttl,
+        previous_ttl: 0,
+        new_ttl: extend_to,
     }
     .publish(env);
     Ok(())
+}
+
+pub fn extend_price_history_ttl_default(env: &Env, asset: &String) {
+    if let Some((_head, count)) = history_meta(env, asset) {
+        env.storage().persistent().extend_ttl(
+            &DataKey::HistoryMeta(asset.clone()),
+            TTL_FLOOR_LEDGERS,
+            TTL_EXTEND_TO_LEDGERS,
+        );
+        for i in 0..count {
+            let key = DataKey::HistorySlot(asset.clone(), i);
+            if env.storage().persistent().has(&key) {
+                env.storage()
+                    .persistent()
+                    .extend_ttl(&key, TTL_FLOOR_LEDGERS, TTL_EXTEND_TO_LEDGERS);
+            }
+        }
+    } else if legacy_history(env, asset).is_some() {
+        env.storage().persistent().extend_ttl(
+            &DataKey::PriceHistory(asset.clone()),
+            TTL_FLOOR_LEDGERS,
+            TTL_EXTEND_TO_LEDGERS,
+        );
+    }
 }
 
 pub fn extend_instance_ttl(
@@ -349,20 +609,12 @@ pub fn extend_instance_ttl(
     {
         return Err(OracleError::InvalidTtlBounds);
     }
-    let prev_ttl = env.storage().instance().get_ttl();
-    if prev_ttl == 0 {
-        return Err(OracleError::TtlSubFloor);
-    }
     env.storage().instance().extend_ttl(threshold, extend_to);
-    let new_ttl = env.storage().instance().get_ttl();
-    if new_ttl <= prev_ttl && prev_ttl < threshold {
-        return Err(OracleError::TtlSubFloor);
-    }
     crate::events::TtlExtended {
         asset: String::from_str(env, "instance"),
         caller: caller.clone(),
-        previous_ttl: prev_ttl,
-        new_ttl,
+        previous_ttl: 0,
+        new_ttl: extend_to,
     }
     .publish(env);
     Ok(())
@@ -466,12 +718,10 @@ pub fn is_trusted_asset(env: &Env, asset: &String) -> bool {
 pub fn set_deviation_threshold(env: &Env, threshold_bps: u32) {
     env.storage()
         .instance()
-        .set(&DataKey::DeviationThreshold, &threshold_bps);
+        .extend_ttl(TTL_FLOOR_LEDGERS, TTL_EXTEND_TO_LEDGERS);
 }
 
-pub fn get_deviation_threshold(env: &Env) -> Option<u32> {
-    env.storage().instance().get(&DataKey::DeviationThreshold)
-}
+// ── Merkle batches: root/size/bitmap (per-batch: persistent) ─────────────────
 
 // Issue #1081 — batch nonces, roots, sizes, applied-leaf trackers and prune
 // watermarks are all keyed by committer.  Two sources can therefore commit
@@ -534,7 +784,6 @@ fn prune_batch_roots(env: &Env, source: &Address, current_nonce: u64) {
     let keep_from = current_nonce.saturating_sub(RETAINED_BATCH_ROOTS);
     let watermark = get_batch_prune_watermark(env, source);
     let prune_to = keep_from.max(watermark).min(current_nonce);
-
     let mut k = watermark;
     while k < prune_to {
         env.storage()
@@ -593,46 +842,34 @@ pub fn mark_batch_leaf_applied(
             }
         }
     }
-    applied.push_back(leaf_index);
-    env.storage()
+    if let Some(applied) = env
+        .storage()
         .instance()
         .set(&DataKey::BatchAppliedLeaves(source.clone(), nonce), &applied);
     Ok(())
 }
+
+// ── Fees / whitelist ─────────────────────────────────────────────────────────
 
 pub fn set_query_fee(env: &Env, fee: &i128) {
     env.storage().instance().set(&DataKey::QueryFee, fee);
 }
 
 pub fn get_query_fee(env: &Env) -> i128 {
-    env.storage()
-        .instance()
-        .get(&DataKey::QueryFee)
-        .unwrap_or(0)
+    env.storage().instance().get(&DataKey::QueryFee).unwrap_or(0)
 }
 
+/// Whitelist grows with consumers: persistent (Issue #1073).
 pub fn set_whitelist(env: &Env, addr: &Address, status: bool) {
-    env.storage()
-        .instance()
-        .set(&DataKey::Whitelist(addr.clone()), &status);
+    persist_set(env, &DataKey::Whitelist(addr.clone()), &status);
 }
 
-// Issue #561 — whitelist is a fee-exempt consumer allowlist.
-// Returns true when the address has been explicitly granted fee-exempt status
-// by an admin via set_whitelist.  A missing key is treated as false so
-// newly-deployed contracts start with an empty whitelist.
 pub fn is_whitelisted(env: &Env, addr: &Address) -> bool {
-    env.storage()
-        .instance()
-        .get(&DataKey::Whitelist(addr.clone()))
-        .unwrap_or(false)
+    persist_get(env, &DataKey::Whitelist(addr.clone())).unwrap_or(false)
 }
 
 pub fn get_fee_balance(env: &Env) -> i128 {
-    env.storage()
-        .instance()
-        .get(&DataKey::FeeBalance)
-        .unwrap_or(0)
+    env.storage().instance().get(&DataKey::FeeBalance).unwrap_or(0)
 }
 
 pub fn set_fee_balance(env: &Env, balance: &i128) {
@@ -647,26 +884,55 @@ pub fn get_fee_token(env: &Env) -> Option<Address> {
     env.storage().instance().get(&DataKey::FeeToken)
 }
 
-// Issue #70 — source reputation
+// ── Reputation / staking (per-source: persistent) ────────────────────────────
+
 pub fn set_source_reputation(env: &Env, source: &Address, reputation: &SourceReputation) {
-    env.storage()
-        .instance()
-        .set(&DataKey::SourceReputation(source.clone()), reputation);
+    persist_set(env, &DataKey::SourceReputation(source.clone()), reputation);
 }
 
 pub fn get_source_reputation(env: &Env, source: &Address) -> Option<SourceReputation> {
-    env.storage()
-        .instance()
-        .get(&DataKey::SourceReputation(source.clone()))
+    persist_get(env, &DataKey::SourceReputation(source.clone()))
 }
 
 pub fn remove_source_reputation(env: &Env, source: &Address) {
-    env.storage()
-        .instance()
-        .remove(&DataKey::SourceReputation(source.clone()));
+    persist_remove(env, &DataKey::SourceReputation(source.clone()));
 }
 
-// ── Multi-sig ─────────────────────────────────────────────────────────────────
+pub fn get_stake(env: &Env, addr: &Address) -> i128 {
+    persist_get(env, &DataKey::StakeInfo(addr.clone())).unwrap_or(0)
+}
+
+pub fn set_stake(env: &Env, addr: &Address, amount: &i128) {
+    persist_set(env, &DataKey::StakeInfo(addr.clone()), amount);
+}
+
+pub fn get_stake_token(env: &Env, addr: &Address) -> Option<Address> {
+    persist_get(env, &DataKey::StakeToken(addr.clone()))
+}
+
+pub fn set_stake_token(env: &Env, addr: &Address, token: &Address) {
+    persist_set(env, &DataKey::StakeToken(addr.clone()), token);
+}
+
+pub fn get_stake_treasury(env: &Env) -> Option<Address> {
+    env.storage().instance().get(&DataKey::StakeTreasury)
+}
+
+pub fn set_stake_treasury(env: &Env, treasury: &Address) {
+    env.storage()
+        .instance()
+        .set(&DataKey::StakeTreasury, treasury);
+}
+
+pub fn get_slash_count(env: &Env, addr: &Address) -> u32 {
+    persist_get(env, &DataKey::SlashCount(addr.clone())).unwrap_or(0)
+}
+
+pub fn set_slash_count(env: &Env, addr: &Address, count: &u32) {
+    persist_set(env, &DataKey::SlashCount(addr.clone()), count);
+}
+
+// ── Multisig / governance config (instance) + proposals/votes (persistent) ───
 
 pub fn set_multisig_config(env: &Env, config: &MultiSigConfig) {
     env.storage()
@@ -686,7 +952,9 @@ pub fn get_msig_proposal_count(env: &Env) -> u32 {
 }
 
 pub fn set_msig_proposal_count(env: &Env, count: u32) {
-    env.storage().instance().set(&DataKey::ProposalCount, &count);
+    env.storage()
+        .instance()
+        .set(&DataKey::ProposalCount, &count);
 }
 
 pub fn set_proposal_count(env: &Env, count: u32) {
@@ -694,16 +962,20 @@ pub fn set_proposal_count(env: &Env, count: u32) {
 }
 
 pub fn set_msig_proposal(env: &Env, proposal: &MultiSigProposal) {
-    env.storage()
-        .instance()
-        .set(&DataKey::MultiSigProposal(proposal.id), proposal);
+    persist_set(env, &DataKey::MultiSigProposal(proposal.id), proposal);
 }
 
 pub fn get_msig_proposal(env: &Env, id: u32) -> Option<MultiSigProposal> {
-    env.storage().instance().get(&DataKey::MultiSigProposal(id))
+    persist_get(env, &DataKey::MultiSigProposal(id))
 }
 
-// ── Governance (token-based voting) ──────────────────────────────────────────
+pub fn set_multisig_proposal(env: &Env, proposal: &MultiSigProposal) {
+    set_msig_proposal(env, proposal);
+}
+
+pub fn get_multisig_proposal(env: &Env, id: u32) -> Option<MultiSigProposal> {
+    get_msig_proposal(env, id)
+}
 
 pub fn set_gov_config(env: &Env, config: &GovernanceConfig) {
     env.storage()
@@ -716,12 +988,7 @@ pub fn get_gov_config(env: &Env) -> Option<GovernanceConfig> {
 }
 
 pub fn increment_proposal_count(env: &Env) -> u32 {
-    let count = env
-        .storage()
-        .instance()
-        .get(&DataKey::GovernanceProposalCount)
-        .unwrap_or(0);
-    let next = count + 1;
+    let next = get_proposal_count(env) + 1;
     env.storage()
         .instance()
         .set(&DataKey::GovernanceProposalCount, &next);
@@ -736,89 +1003,22 @@ pub fn get_proposal_count(env: &Env) -> u32 {
 }
 
 pub fn set_gov_proposal(env: &Env, proposal: &GovernanceProposal) {
-    env.storage()
-        .instance()
-        .set(&DataKey::GovernanceProposal(proposal.id), proposal);
+    persist_set(env, &DataKey::GovernanceProposal(proposal.id), proposal);
 }
 
 pub fn get_gov_proposal(env: &Env, id: u32) -> Option<GovernanceProposal> {
-    env.storage().instance().get(&DataKey::GovernanceProposal(id))
-}
-
-pub fn set_multisig_proposal(env: &Env, proposal: &MultiSigProposal) {
-    env.storage()
-        .instance()
-        .set(&DataKey::MultiSigProposal(proposal.id), proposal);
-}
-
-pub fn get_multisig_proposal(env: &Env, id: u32) -> Option<MultiSigProposal> {
-    env.storage().instance().get(&DataKey::MultiSigProposal(id))
+    persist_get(env, &DataKey::GovernanceProposal(id))
 }
 
 pub fn record_vote(env: &Env, proposal_id: u32, voter: &Address, support: bool) {
-    env.storage()
-        .instance()
-        .set(&DataKey::Vote(proposal_id, voter.clone()), &support);
+    persist_set(env, &DataKey::Vote(proposal_id, voter.clone()), &support);
 }
 
 pub fn has_voted(env: &Env, proposal_id: u32, voter: &Address) -> bool {
-    env.storage()
-        .instance()
-        .has(&DataKey::Vote(proposal_id, voter.clone()))
+    persist_has(env, &DataKey::Vote(proposal_id, voter.clone()))
 }
 
-// ── Staking ───────────────────────────────────────────────────────────────────
-
-pub fn get_stake(env: &Env, addr: &Address) -> i128 {
-    env.storage()
-        .instance()
-        .get(&DataKey::StakeInfo(addr.clone()))
-        .unwrap_or(0)
-}
-
-pub fn set_stake(env: &Env, addr: &Address, amount: &i128) {
-    env.storage()
-        .instance()
-        .set(&DataKey::StakeInfo(addr.clone()), amount);
-}
-
-/// The token a source used to stake.
-///
-/// Slashing has to move real tokens, and a `StakeInfo` counter alone does not
-/// say *which* token it is denominated in.  Recording it here is what lets
-/// `slash` transfer from the correct asset and lets `stake` reject a top-up in
-/// a different token instead of silently mixing denominations.
-pub fn get_stake_token(env: &Env, addr: &Address) -> Option<Address> {
-    env.storage().instance().get(&DataKey::StakeToken(addr.clone()))
-}
-
-pub fn set_stake_token(env: &Env, addr: &Address, token: &Address) {
-    env.storage()
-        .instance()
-        .set(&DataKey::StakeToken(addr.clone()), token);
-}
-
-/// Destination for slashed stake.  Required before `slash` can move anything,
-/// so an admin has to state explicitly where confiscated funds go rather than
-/// having them default into an unreviewed account.
-pub fn get_stake_treasury(env: &Env) -> Option<Address> {
-    env.storage().instance().get(&DataKey::StakeTreasury)
-}
-
-pub fn set_stake_treasury(env: &Env, treasury: &Address) {
-    env.storage()
-        .instance()
-        .set(&DataKey::StakeTreasury, treasury);
-}
-
-pub fn get_slash_count(env: &Env, addr: &Address) -> u32 {
-    env.storage()
-        .instance()
-        .get(&DataKey::SlashCount(addr.clone()))
-        .unwrap_or(0)
-}
-
-// ── Proxy upgrade timelock (Issue #375) ────────────────────────────────────────
+// ── Proxy upgrade timelock / canary / feed catalog (fixed-size instance) ─────
 
 pub fn set_pending_upgrade(env: &Env, wasm_hash: &BytesN<32>, eta: u64) {
     env.storage()
@@ -841,9 +1041,7 @@ pub fn get_pending_upgrade_eta(env: &Env) -> Option<u64> {
 }
 
 pub fn clear_pending_upgrade(env: &Env) {
-    env.storage()
-        .instance()
-        .remove(&DataKey::PendingUpgradeHash);
+    env.storage().instance().remove(&DataKey::PendingUpgradeHash);
     env.storage().instance().remove(&DataKey::PendingUpgradeEta);
     env.storage().instance().remove(&DataKey::UpgradeApprovals);
 }
@@ -862,8 +1060,6 @@ pub fn record_upgrade_approval(env: &Env, signer: &Address) {
         .instance()
         .set(&DataKey::UpgradeApprovals, &approvals);
 }
-
-// ── Canary rollout (Issue #375) ─────────────────────────────────────────────────
 
 pub fn set_canary(env: &Env, implementation: &Address, traffic_share_bps: u32) {
     env.storage()
@@ -895,46 +1091,6 @@ pub fn clear_canary(env: &Env) {
         .instance()
         .remove(&DataKey::CanaryTrafficShareBps);
 }
-
-// ── TTL / rent management (Issue #376) ──────────────────────────────────────────
-
-// Persistent-entry TTL floor and extension target, expressed in ledgers
-// (~5s/ledger on mainnet). Floor ~7 days, extended out to ~90 days so the
-// scheduled rent job (see scripts/extend-ttl-job.ts) has a wide safety
-// margin between runs.
-pub const TTL_FLOOR_LEDGERS: u32 = 120_960; // ~7 days
-pub const TTL_EXTEND_TO_LEDGERS: u32 = 1_555_200; // ~90 days
-// Issue #572 — TTL bounds validation constants
-pub const MIN_TTL_THRESHOLD_LEDGERS: u32 = 17_280; // ~24 hours
-pub const MAX_TTL_EXTEND_TO_LEDGERS: u32 = 3_110_400; // ~180 days
-
-/// Extend the TTL of a single asset's price history entry so it never
-/// expires between scheduled rent-payment runs.
-pub fn extend_price_history_ttl_default(env: &Env, asset: &String) {
-    env.storage().persistent().extend_ttl(
-        &DataKey::PriceHistory(asset.clone()),
-        TTL_FLOOR_LEDGERS,
-        TTL_EXTEND_TO_LEDGERS,
-    );
-}
-
-/// Extend the instance storage TTL, which covers Admin, GovernanceConfig,
-/// GovernanceProposal, and MultiSigConfig entries (Soroban bills and expires
-/// instance storage as a single ledger entry shared by all `.instance()`
-/// keys, so there is no per-key TTL to extend for these).
-pub fn extend_instance_ttl_default(env: &Env) {
-    env.storage()
-        .instance()
-        .extend_ttl(TTL_FLOOR_LEDGERS, TTL_EXTEND_TO_LEDGERS);
-}
-
-pub fn set_slash_count(env: &Env, addr: &Address, count: &u32) {
-    env.storage()
-        .instance()
-        .set(&DataKey::SlashCount(addr.clone()), count);
-}
-
-// ── Feed catalog commitment (Issue #725) ─────────────────────────────────────
 
 pub fn get_feed_catalog_commitment(env: &Env) -> Option<FeedCatalogCommitment> {
     env.storage().instance().get(&DataKey::FeedCatalogCommitment)
