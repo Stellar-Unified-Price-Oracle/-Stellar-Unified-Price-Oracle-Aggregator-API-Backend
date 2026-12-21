@@ -5,6 +5,7 @@ import helmet from 'helmet';
 import swaggerUi from 'swagger-ui-express';
 import { config } from './infrastructure/config';
 import { corsManager } from './governance/cors-manager';
+import { createRedisCorsBus } from './governance/cors-bus';
 import { logger } from './observability/logger';
 import { requestLogger } from './observability/request-logger';
 import { requestIdMiddleware } from './observability/request-id';
@@ -108,6 +109,11 @@ async function initializeApp(): Promise<void> {
       },
     });
     await corsManager.hydrate();
+    if (config.redisUrl) {
+      await corsManager
+        .setBus(createRedisCorsBus(config.redisUrl))
+        .catch((err) => logger.warn('CORS change bus unavailable; relying on periodic refresh', err));
+    }
     const corsRefreshTimer = setInterval(() => {
       corsManager.hydrate().catch((err) => logger.warn('CORS allowlist refresh failed', err));
     }, 30_000);

@@ -7,7 +7,8 @@ import { decodeCursor } from './pagination';
 import { AppError } from '../infrastructure/app-error';
 import { ErrorCode } from '../infrastructure/catalog';
 import { logger } from '../observability/logger';
-import { historyFileReadFailuresTotal } from '../observability/metrics';
+import { dataSourceFallbacksTotal, historyFileReadFailuresTotal } from '../observability/metrics';
+import { requestContext } from '../observability/request-id';
 import {
   CONSISTENCY_OBJECTIVES,
   evaluateObjective,
@@ -156,6 +157,48 @@ function readHistoryFile(filePath: string): unknown[] {
   return [...snapshot, ...journal.filter((e) => !seen.has(key(e)))];
 }
 
+const FILE_FALLBACK_MAX_AGE_SECONDS = parseInt(process.env.FILE_FALLBACK_MAX_AGE_SECONDS || '300', 10);
+const FALLBACK_RETRY_AFTER_SECONDS = 30;
+
+function markDataSource(source: 'db' | 'file'): void {
+  const store = requestContext.getStore();
+  if (store) store.dataSource = source;
+}
+
+function recordDbFallback(operation: string, err: unknown): void {
+  dataSourceFallbacksTotal.inc({ backend: 'db', operation });
+  logger.error('Database read failed, attempting file fallback', {
+    operation,
+    requestId: requestContext.getStore()?.requestId,
+    message: describeCause(err),
+    severity: 'critical',
+    alert: 'data-source-fallback',
+  });
+}
+
+function assertFilesCurrent(operation: string, watermark: number | null): void {
+  const age = watermark === null ? Infinity : nowSeconds() - watermark;
+  if (age <= FILE_FALLBACK_MAX_AGE_SECONDS) return;
+  logger.error('File fallback refused: history files are staler than the freshness watermark', {
+    operation,
+    requestId: requestContext.getStore()?.requestId,
+    watermark,
+    maxAgeSeconds: FILE_FALLBACK_MAX_AGE_SECONDS,
+  });
+  throw new AppError(ErrorCode.SERVICE_UNAVAILABLE, 'Primary data store unavailable and fallback data is stale', {
+    retryAfterSeconds: FALLBACK_RETRY_AFTER_SECONDS,
+  });
+}
+
+function latestTimestamp(entries: { timestamp?: unknown }[]): number | null {
+  let max: number | null = null;
+  for (const e of entries) {
+    const ts = Number(e.timestamp);
+    if (Number.isFinite(ts) && (max === null || ts > max)) max = ts;
+  }
+  return max;
+}
+
 export function setDatabase(database: DatabaseClient | null): void {
   db = database;
 }
@@ -178,9 +221,11 @@ export function consistencyObjectiveFor(
 }
 
 export async function readAssetPrices(): Promise<ApiPrice[]> {
+  let dbFailed = false;
   if (db && db.isInitialized()) {
     try {
       const prices = await db.getAllLatestPrices();
+      markDataSource('db');
       return prices.map((p: PriceHistory) => ({
         asset: p.asset,
         price: p.price,
@@ -190,12 +235,16 @@ export async function readAssetPrices(): Promise<ApiPrice[]> {
         consistency: priceConsistencyMetadata('live-prices', p.timestamp),
       }));
     } catch (err) {
-      console.error('Failed to read from database, falling back to files', err);
+      dbFailed = true;
+      recordDbFallback('readAssetPrices', err);
     }
   }
 
   const dir = DATA_DIR;
-  if (!fs.existsSync(dir)) return [];
+  if (!fs.existsSync(dir)) {
+    if (dbFailed) assertFilesCurrent('readAssetPrices', null);
+    return [];
+  }
 
   const files = fs.readdirSync(dir).filter((f) => f.startsWith('history-') && f.endsWith('.json'));
   const assets = new Map<string, ApiPrice>();
@@ -227,7 +276,10 @@ export async function readAssetPrices(): Promise<ApiPrice[]> {
     }
   }
 
-  return Array.from(assets.values());
+  const result = Array.from(assets.values());
+  if (dbFailed) assertFilesCurrent('readAssetPrices', latestTimestamp(result));
+  markDataSource('file');
+  return result;
 }
 
 export async function readPriceHistory(
@@ -238,9 +290,11 @@ export async function readPriceHistory(
 ): Promise<HistoricalPriceEntry[]> {
   if (from !== undefined && to !== undefined && from > to) return [];
 
+  let dbFailed = false;
   if (db && db.isInitialized()) {
     try {
       const history = await db.getHistoricalPrices(asset, from, to, limit);
+      markDataSource('db');
       return withHistoryConsistency(history.map((h: PriceHistory) => ({
         price: h.price,
         decimals: h.decimals,
@@ -248,15 +302,27 @@ export async function readPriceHistory(
         timestamp: h.timestamp,
       })));
     } catch (err) {
-      console.error('Failed to read from database, falling back to files', err);
+      dbFailed = true;
+      recordDbFallback('readPriceHistory', err);
     }
   }
 
   const filePath = path.join(DATA_DIR, `history-${asset.toLowerCase()}.json`);
-  if (!fs.existsSync(filePath)) return [];
+  if (!fs.existsSync(filePath)) {
+    if (dbFailed) assertFilesCurrent('readPriceHistory', null);
+    return [];
+  }
+
+  let history: HistoricalPriceEntry[];
+  try {
+    history = readHistoryFile(filePath) as HistoricalPriceEntry[];
+  } catch (err) {
+    throw toHistoryReadError(filePath, asset, err);
+  }
+  if (dbFailed) assertFilesCurrent('readPriceHistory', latestTimestamp(history));
+  markDataSource('file');
 
   try {
-    let history = readHistoryFile(filePath) as HistoricalPriceEntry[];
     if (from) history = history.filter((h) => h.timestamp >= from);
     if (to) history = history.filter((h) => h.timestamp <= to);
     return withHistoryConsistency(history.slice(-limit));
@@ -301,10 +367,12 @@ export async function readPriceHistoryCursor(
     afterTs = decoded?.ts;
   }
 
+  let dbFailed = false;
   if (db && db.isInitialized()) {
     try {
       const from = afterTs !== undefined ? afterTs + 1 : undefined;
       const history = await db.getHistoricalPrices(asset, from, to, limit);
+      markDataSource('db');
       return withHistoryConsistency(history.map((h: PriceHistory) => ({
         price: h.price,
         decimals: h.decimals,
@@ -312,15 +380,27 @@ export async function readPriceHistoryCursor(
         timestamp: h.timestamp,
       })));
     } catch (err) {
-      console.error('Failed to read from database for cursor query, falling back to files', err);
+      dbFailed = true;
+      recordDbFallback('readPriceHistoryCursor', err);
     }
   }
 
   const filePath = path.join(DATA_DIR, `history-${asset.toLowerCase()}.json`);
-  if (!fs.existsSync(filePath)) return [];
+  if (!fs.existsSync(filePath)) {
+    if (dbFailed) assertFilesCurrent('readPriceHistoryCursor', null);
+    return [];
+  }
+
+  let history: HistoricalPriceEntry[];
+  try {
+    history = readHistoryFile(filePath) as HistoricalPriceEntry[];
+  } catch (err) {
+    throw toHistoryReadError(filePath, asset, err);
+  }
+  if (dbFailed) assertFilesCurrent('readPriceHistoryCursor', latestTimestamp(history));
+  markDataSource('file');
 
   try {
-    let history = readHistoryFile(filePath) as HistoricalPriceEntry[];
     history.sort((a, b) => a.timestamp - b.timestamp);
     if (afterTs !== undefined) history = history.filter((h) => h.timestamp > afterTs!);
     if (to !== undefined) history = history.filter((h) => h.timestamp <= to);
