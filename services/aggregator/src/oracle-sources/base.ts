@@ -30,6 +30,8 @@ import {
 } from './response-validation';
 import { capabilityRegistry, type ProviderCapabilities } from './capabilities';
 import AlertManager from '../observability/alert-manager';
+import { UptimeWindow } from './uptime-window';
+import { abortable, isAbortError, sleep, throwIfAborted } from '../infrastructure/abort';
 
 const SLA_THRESHOLD_SECONDS = 5;
 
@@ -82,9 +84,11 @@ export interface SourceFetchOutcome {
 
 export abstract class BaseSource {
   abstract name: OracleSourceName;
-  abstract fetchPrice(asset: string): Promise<NormalizedPrice | null>;
+  abstract fetchPrice(asset: string, signal?: AbortSignal): Promise<NormalizedPrice | null>;
   /** Issue #684 — capability profile this source negotiates against. */
   abstract capabilities: ProviderCapabilities;
+
+  protected readonly uptimeWindow = new UptimeWindow();
 
   health: SourceHealthStatus = {
     healthy: true,
@@ -94,6 +98,7 @@ export abstract class BaseSource {
     totalRequests: 0,
     totalFailures: 0,
     uptimePercent: 100,
+    uptimeWindow: this.uptimeWindow.describe(),
   };
 
   /** Issue #584 — response schema this adapter validates against. */
@@ -103,7 +108,6 @@ export abstract class BaseSource {
   lastInvalidPayloadAt: number | null = null;
   invalidPayloadCount = 0;
 
-  private startedAt = Date.now();
   private readonly payloadValidation = new AsyncLocalStorage<{ invalid: boolean }>();
 
   protected normalize(
@@ -173,8 +177,8 @@ export abstract class BaseSource {
     };
   }
 
-  async fetchWithBackoff(asset: string, attempt = 1): Promise<NormalizedPrice | null> {
-    const outcome = await this.fetchWithOutcome(asset, attempt);
+  async fetchWithBackoff(asset: string, attempt = 1, signal?: AbortSignal): Promise<NormalizedPrice | null> {
+    const outcome = await this.fetchWithOutcome(asset, attempt, signal);
     return outcome.price;
   }
 
@@ -183,7 +187,8 @@ export abstract class BaseSource {
    * fetch produced no price: `transport-error`, `invalid-payload`, or
    * `no-price` (issue #584).
    */
-  async fetchWithOutcome(asset: string, attempt = 1): Promise<SourceFetchOutcome> {
+  async fetchWithOutcome(asset: string, attempt = 1, signal?: AbortSignal): Promise<SourceFetchOutcome> {
+    throwIfAborted(signal);
     // #583 — a source whose daily budget is exhausted stops being polled. This
     // deliberately degrades aggregation quality (fewer sources → wider median
     // spread), so it is a loudly alerted state, not a silent skip.
@@ -235,7 +240,9 @@ export abstract class BaseSource {
     try {
       this.health.totalRequests++;
       const validation = { invalid: false };
-      const price = await this.payloadValidation.run(validation, () => this.fetchPrice(asset));
+      const price = await this.payloadValidation.run(validation, () =>
+        abortable(this.fetchPrice(asset, signal), signal),
+      );
       if (!price) {
         const invalid = validation.invalid;
         const failure = providerFailure(invalid ? 'invalid-payload' : 'no-price');
@@ -246,9 +253,9 @@ export abstract class BaseSource {
           this.health.consecutiveFailures++;
           this.health.lastFailure = Math.floor(Date.now() / 1000);
           this.health.healthy = this.health.consecutiveFailures < 3;
-          this.health.uptimePercent = this.calcUptime();
           sourceCircuitBreaker.recordFailure(this.name);
         }
+        this.recordUptimeSample(!invalid);
         return this.failedOutcome(invalid ? 'invalid-payload' : 'no-price', failure);
       }
 
@@ -271,10 +278,14 @@ export abstract class BaseSource {
       this.health.lastSuccess = Math.floor(Date.now() / 1000);
       this.health.consecutiveFailures = 0;
       this.health.healthy = true;
+      this.recordUptimeSample(true);
       sourceCircuitBreaker.recordSuccess(this.name);
       return { price };
     } catch (err) {
       timer({ status: 'error' });
+      if (signal?.aborted && isAbortError(err, signal)) {
+        throw signal.reason ?? err;
+      }
       oracleSourceRequestsTotal.inc({ source: safeSource, status: 'error' });
 
       this.health.totalFailures++;
@@ -286,15 +297,15 @@ export abstract class BaseSource {
         this.health.healthy = false;
       }
 
-      this.health.uptimePercent = this.calcUptime();
+      this.recordUptimeSample(false);
       sourceCircuitBreaker.recordFailure(this.name);
 
       const failure = classifyProviderError(err);
       if (failure.retryable && attempt < maxAttempts) {
         const delay = Math.min(baseDelay * Math.pow(2, attempt - 1) + Math.random() * 500, 10000);
         logger.warn(`[${this.name}] Retry ${asset} (attempt ${attempt}/${maxAttempts}) after ${delay}ms`, err);
-        await new Promise(r => setTimeout(r, delay));
-        return this.fetchWithOutcome(asset, attempt + 1);
+        await sleep(delay, signal);
+        return this.fetchWithOutcome(asset, attempt + 1, signal);
       }
 
       logger.error(`[${this.name}] Failed to fetch ${asset} after ${attempt} attempt(s)`, err);
@@ -302,10 +313,10 @@ export abstract class BaseSource {
     }
   }
 
-  async fetchAll(assets: string[]): Promise<NormalizedPrice[]> {
+  async fetchAll(assets: string[], signal?: AbortSignal): Promise<NormalizedPrice[]> {
     const results: NormalizedPrice[] = [];
     for (const asset of assets) {
-      const price = await this.fetchWithBackoff(asset);
+      const price = await this.fetchWithBackoff(asset, 1, signal);
       if (price) results.push(price);
     }
     return results;
@@ -316,10 +327,14 @@ export abstract class BaseSource {
     return { price: null, failureKind, failure };
   }
 
-  private calcUptime(): number {
-    const elapsed = Date.now() - this.startedAt;
-    if (elapsed === 0) return 100;
-    const failureRatio = this.health.totalFailures / Math.max(this.health.totalRequests, 1);
-    return Math.round((1 - failureRatio) * 100);
+  protected recordUptimeSample(ok: boolean): void {
+    this.uptimeWindow.record(ok);
+    this.refreshUptime();
+  }
+
+  refreshUptime(): number {
+    this.health.uptimePercent = this.uptimeWindow.uptimePercent();
+    this.health.uptimeWindow = this.uptimeWindow.describe();
+    return this.health.uptimePercent;
   }
 }

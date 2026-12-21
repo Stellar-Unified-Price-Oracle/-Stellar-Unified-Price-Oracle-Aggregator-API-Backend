@@ -71,6 +71,13 @@ export interface AggregatedPrice {
 
 // ── Source health ─────────────────────────────────────────────────────────────
 
+export interface SourceUptimeWindow {
+  size: number;
+  durationMs: number;
+  samples: number;
+  failures: number;
+}
+
 export interface SourceHealthStatus {
   healthy: boolean;
   lastSuccess: number | null;
@@ -79,6 +86,7 @@ export interface SourceHealthStatus {
   totalRequests: number;
   totalFailures: number;
   uptimePercent: number;
+  uptimeWindow?: SourceUptimeWindow;
 }
 
 // ── Contract / Soroban configuration ──────────────────────────────────────────
