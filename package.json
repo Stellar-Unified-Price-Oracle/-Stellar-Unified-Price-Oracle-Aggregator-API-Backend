@@ -66,7 +66,8 @@
     "extract:gap-report": "node scripts/extract-gap-report.mjs"
   },
   "devDependencies": {
-    "husky": "^9.1.0"
+    "husky": "^9.1.0",
+    "yaml": "^2.9.1"
   },
   "overrides": {
     "follow-redirects": "^1.16.2",

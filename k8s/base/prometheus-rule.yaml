@@ -152,7 +152,7 @@ spec:
 
         - alert: PriceDeviation
           expr: |
-            rate(stellar_oracle_anomalies_detected_total[5m]) > 0
+            rate(anomalies_detected_total[5m]) > 0
           for: 5m
           labels:
             severity: warning
