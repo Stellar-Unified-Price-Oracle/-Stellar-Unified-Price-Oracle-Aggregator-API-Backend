@@ -25,8 +25,17 @@ jobs:
 
       - uses: actions/setup-node@v6
         with:
-          node-version-file: .nvmrc
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+          cache-dependency-path: package-lock.json
 
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      # Runs on every PR, so any PR touching the report's inputs
+      # (config/cost-model.json, the HPA manifests under k8s/base, the
+      # generator) fails here with a diff if docs/COST_OPTIMIZATION.md
+      # was not regenerated with `npm run cost:analyze`.
       - name: Verify cost analysis report
         run: npm run cost:check
 
@@ -163,9 +172,42 @@ jobs:
       - name: Build
         run: npm run build
 
+  # cargo test has no dependency on the TLA+/z3 toolchain, so it runs in its
+  # own job: a broken tool pin can no longer hide Rust compile or test failures.
+  # It runs on every push and PR, which covers every PR touching contracts/.
+  contract-tests:
+    name: Contract tests (cargo)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: contracts/price-oracle
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            contracts/price-oracle/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('contracts/price-oracle/Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+
+      - name: Cargo tests and property checks
+        run: cargo test
+
+      - name: Upgrade state-migration test (issue #381)
+        run: cargo test upgrade_migration --verbose
+
   contract-verification:
     name: Contract formal verification
     runs-on: ubuntu-latest
+    needs: contract-tests
+    if: always()
     permissions:
       contents: read
       pull-requests: write
@@ -178,30 +220,26 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-
       - name: Install Node.js
         uses: actions/setup-node@v6
         with:
           node-version-file: .nvmrc
 
+      # Keyed on the lock file, i.e. on the pinned URLs and SHA-256s; the
+      # installer still re-verifies every cached artifact before use.
+      - name: Cache verified verification tools
+        uses: actions/cache@v4
+        with:
+          path: verification/tools
+          key: verification-tools-${{ runner.os }}-${{ hashFiles('verification/tools.lock.json') }}
+
       - name: Install pinned verification tools
         run: node scripts/install-verification-tools.mjs
-
-      - name: Cargo tests and property checks
-        id: cargo_test
-        run: cargo test
-        working-directory: contracts/price-oracle
-
-      - name: Upgrade state-migration test (issue #381)
-        run: cargo test upgrade_migration --verbose
-        working-directory: contracts/price-oracle
 
       - name: Generate verification report
         if: always()
         env:
-          CARGO_TEST_OUTCOME: ${{ steps.cargo_test.outcome }}
+          CARGO_TEST_OUTCOME: ${{ needs.contract-tests.result }}
         run: node scripts/generate-verification-report.mjs
 
       - name: Upload verification report
@@ -309,6 +347,27 @@ jobs:
             contracts/price-oracle/fuzz/corpus/**
           retention-days: 30
 
+  prometheus-rules:
+    name: Prometheus alert rule tests
+    runs-on: ubuntu-latest
+    env:
+      PROMETHEUS_VERSION: '3.5.0'
+      PROMETHEUS_SHA256: e811827af26d822afb09a4f28314f61b618b12cff5369835a67f674d8b46f39a
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install promtool
+        run: |
+          set -euo pipefail
+          tarball="prometheus-${PROMETHEUS_VERSION}.linux-amd64.tar.gz"
+          curl -sSfLo "$tarball" "https://github.com/prometheus/prometheus/releases/download/v${PROMETHEUS_VERSION}/${tarball}"
+          echo "${PROMETHEUS_SHA256}  ${tarball}" | sha256sum -c -
+          tar -xzf "$tarball"
+          sudo install "prometheus-${PROMETHEUS_VERSION}.linux-amd64/promtool" /usr/local/bin/promtool
+
+      - name: promtool check + test rules
+        run: scripts/test-prometheus-rules.sh
+
   kustomize-validate:
     name: Kustomize overlay validation
     runs-on: ubuntu-latest
@@ -324,23 +383,24 @@ jobs:
           curl -s "https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh" | bash
           mv kustomize /usr/local/bin/
 
-      - name: Validate dev overlay
-        run: kustomize build k8s/overlays/dev
+      - name: Lint manifests for duplicate keys
+        run: |
+          pip install --quiet yamllint==1.37.1
+          yamllint -c k8s/.yamllint.yaml -f github k8s/
 
-      - name: Validate staging overlay
-        run: kustomize build k8s/overlays/staging
-
-      - name: Validate prod overlay
-        run: kustomize build k8s/overlays/prod
-
-      - name: Validate prod-us-east-1 overlay
-        run: kustomize build k8s/overlays/prod-us-east-1
-
-      - name: Validate prod-eu-west-1 overlay
-        run: kustomize build k8s/overlays/prod-eu-west-1
-
-      - name: Validate prod-ap-southeast-1 overlay
-        run: kustomize build k8s/overlays/prod-ap-southeast-1
+      - name: Build every overlay
+        run: |
+          set -uo pipefail
+          status=0
+          for overlay in k8s/overlays/*/; do
+            echo "::group::kustomize build ${overlay}"
+            if ! kustomize build "$overlay" > /dev/null; then
+              echo "::error::kustomize build failed for ${overlay}"
+              status=1
+            fi
+            echo "::endgroup::"
+          done
+          exit "$status"
 
   benchmark:
     name: Performance regression check

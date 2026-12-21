@@ -8,6 +8,7 @@ resources:
   - destination-rules.yaml
   - virtual-services.yaml
   - telemetry.yaml
+  - egress.yaml
   - observability/prometheus.yaml
   - observability/jaeger.yaml
   - observability/kiali.yaml

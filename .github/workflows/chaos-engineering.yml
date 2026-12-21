@@ -74,6 +74,11 @@ jobs:
     needs: validate-manifests
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    outputs:
+      cluster_reachable: ${{ steps.evidence.outputs.cluster_reachable }}
+      experiments: ${{ steps.evidence.outputs.experiments }}
+      max_rto_seconds: ${{ steps.evidence.outputs.max_rto_seconds }}
+      slo_failures: ${{ steps.evidence.outputs.slo_failures }}
     steps:
       - uses: actions/checkout@v6
 
@@ -83,11 +88,29 @@ jobs:
           mkdir -p docs/chaos-engineering/reports
           ./scripts/chaos/generate-report.sh docs/chaos-engineering/reports/ci-report.md
 
+      - name: Summarize evidence
+        id: evidence
+        run: |
+          node -e '
+            const e = JSON.parse(require("fs").readFileSync("docs/chaos-engineering/reports/ci-report.json", "utf8"));
+            const deps = e.dependencies || [];
+            const out = [
+              `cluster_reachable=${e.clusterReachable === true}`,
+              `experiments=${deps.length}`,
+              `max_rto_seconds=${deps.length ? Math.max(...deps.map((d) => d.rtoSeconds)) : ""}`,
+              `slo_failures=${deps.filter((d) => d.sloPass === false).length}`,
+            ];
+            require("fs").appendFileSync(process.env.GITHUB_OUTPUT, out.join("\n") + "\n");
+            console.log(out.join("\n"));
+          '
+
       - name: Upload report
         uses: actions/upload-artifact@v6
         with:
           name: chaos-report
-          path: docs/chaos-engineering/reports/ci-report.md
+          path: |
+            docs/chaos-engineering/reports/ci-report.md
+            docs/chaos-engineering/reports/ci-report.json
 
   record-outcome:
     name: Record drill outcome
@@ -98,9 +121,36 @@ jobs:
       contents: write
       issues: write
     steps:
-      - uses: actions/checkout@v6
-
-      - uses: ./.github/actions/record-drill-outcome
+      - uses: actions/github-script@v7
+        env:
+          JOBS_STATUS: ${{ contains(needs.*.result, 'failure') && 'failure' || 'success' }}
+          CLUSTER_REACHABLE: ${{ needs.generate-report.outputs.cluster_reachable }}
+          EXPERIMENTS: ${{ needs.generate-report.outputs.experiments }}
+          MAX_RTO_SECONDS: ${{ needs.generate-report.outputs.max_rto_seconds }}
+          SLO_FAILURES: ${{ needs.generate-report.outputs.slo_failures }}
         with:
-          drill: chaos-engineering
-          status: ${{ contains(needs.*.result, 'failure') && 'failure' || 'success' }}
+          script: |
+            const experiments = Number(process.env.EXPERIMENTS || 0);
+            const sloFailures = Number(process.env.SLO_FAILURES || 0);
+            const reachable = process.env.CLUSTER_REACHABLE === 'true';
+            let status = process.env.JOBS_STATUS;
+            if (status === 'success' && sloFailures > 0) status = 'failure';
+            else if (status === 'success' && (!reachable || experiments === 0)) status = 'no-evidence';
+            const detail = {
+              failure: 'Record the failure and its remediation in docs/operations/DRILL_LOG.md.',
+              'no-evidence': `No chaos experiment ran (cluster reachable: ${reachable}, experiments with evidence: ${experiments}), so there is no RTO to record. Log this run as no-evidence in docs/operations/DRILL_LOG.md; it does not show recovery works.`,
+              success: `Experiments with evidence: ${experiments}, worst RTO: ${process.env.MAX_RTO_SECONDS}s. Record the achieved RTO in docs/operations/DRILL_LOG.md.`,
+            }[status];
+            const body = [
+              `Workflow: ${context.workflow}`,
+              `Run: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
+              `Status: ${status}`,
+              detail,
+            ].join('\n');
+            await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title: `[drill] chaos-engineering ${new Date().toISOString().slice(0, 10)}: ${status}`,
+              body,
+              labels: ['drill-outcome', 'operations'],
+            });

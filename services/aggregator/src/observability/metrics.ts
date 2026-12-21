@@ -384,6 +384,22 @@ export const historyFileWriteFailuresTotal = new client.Counter({
   registers: [register],
 });
 
+// A provider that keeps returning the same observation is skipped, not
+// re-stored; a rising rate here means a provider is stuck on one value.
+export const historyDuplicateObservationsSkippedTotal = new client.Counter({
+  name: 'history_duplicate_observations_skipped_total',
+  help: 'Source prices not persisted because (source, asset, observedAt) matched the last persisted entry for that source',
+  labelNames: ['asset', 'source'],
+  registers: [register],
+});
+
+export const historySourceGapsDetectedTotal = new client.Counter({
+  name: 'history_source_gaps_detected_total',
+  help: 'Gaps between consecutive persisted entries of one source for one asset that exceed the gap alert threshold',
+  labelNames: ['asset', 'source'],
+  registers: [register],
+});
+
 // Issue #741 — controlled brownout mode.
 // The current brownout tier (0 = full service, higher = more shedding) so
 // operators can see at a glance which partial-service mode is active.
@@ -455,6 +471,13 @@ export const maintenanceWindowActive = new client.Gauge({
   registers: [register],
 });
 
+
+export const anomaliesDetectedTotal = new client.Counter({
+  name: 'anomalies_detected_total',
+  help: 'Price anomalies flagged by the anomaly detector, by asset and detection method',
+  labelNames: ['asset', 'method'],
+  registers: [register],
+});
 
 // Issue #707 — provider semantic drift detection metrics
 export const providerDriftDetected = new client.Gauge({

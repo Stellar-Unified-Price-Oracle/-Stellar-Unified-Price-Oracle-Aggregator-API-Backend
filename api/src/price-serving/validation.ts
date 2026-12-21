@@ -81,22 +81,33 @@ export interface ValidationError {
   received?: unknown;
 }
 
+function receivedType(issue: { input?: unknown; message: string }): string {
+  if ('input' in issue) {
+    const input = issue.input;
+    if (input === null) return 'null';
+    if (Array.isArray(input)) return 'array';
+    if (typeof input === 'number' && Number.isNaN(input)) return 'nan';
+    return typeof input;
+  }
+  return /received (\w+)/.exec(issue.message)?.[1] ?? 'unknown';
+}
+
 export function formatZodErrors(error: ZodError): ValidationError[] {
   return error.issues.map((issue) => {
     const field = issue.path.length > 0 ? issue.path.join('.') : 'body';
     let message = issue.message;
 
     if (issue.code === 'invalid_type') {
-      message = `'${field}' must be ${issue.expected}, received ${issue.received}`;
+      message = `'${field}' must be ${issue.expected}, received ${receivedType(issue)}`;
     } else if (issue.code === 'too_small') {
-      const kind = issue.type === 'string' ? 'characters' : '';
+      const kind = issue.origin === 'string' ? 'characters' : '';
       message = `'${field}' is too small: minimum is ${issue.minimum} ${kind}`.trim();
     } else if (issue.code === 'too_big') {
-      const kind = issue.type === 'string' ? 'characters' : '';
+      const kind = issue.origin === 'string' ? 'characters' : '';
       message = `'${field}' is too large: maximum is ${issue.maximum} ${kind}`.trim();
-    } else if (issue.code === 'invalid_enum_value') {
-      message = `'${field}' must be one of: ${issue.options.join(', ')}`;
-    } else if (issue.code === 'invalid_string') {
+    } else if (issue.code === 'invalid_value') {
+      message = `'${field}' must be one of: ${issue.values.join(', ')}`;
+    } else if (issue.code === 'invalid_format') {
       message = `'${field}' has invalid format: ${issue.message}`;
     }
 
