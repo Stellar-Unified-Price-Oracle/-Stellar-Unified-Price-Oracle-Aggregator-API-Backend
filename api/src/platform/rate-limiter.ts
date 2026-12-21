@@ -2,7 +2,9 @@ import { NextFunction, Request, Response } from 'express';
 import Redis from 'ioredis';
 import { monitorEventLoopDelay } from 'perf_hooks';
 import { config } from '../infrastructure/config';
-import { trustedHeader } from './trusted-proxy';
+import { logger } from '../observability/logger';
+import { endpointTemplate } from './endpoint-template';
+import { clientIp, isTrustedProxyAddress, trustedHeader } from './trusted-proxy';
 import {
   rateLimitCounterSize,
   rateLimitDecisionsTotal,
@@ -191,45 +193,70 @@ function setBlockCache(cacheKey: string, now: number, decision: Decision): void 
   blockCache.set(cacheKey, { expires: now + BLOCK_CACHE_TTL_MS, decision });
 }
 
-async function evaluate(req: Request): Promise<Decision> {
-  const ip = req.ip || req.socket.remoteAddress || 'unknown';
-  const endpoint = `${req.method}:${req.route?.path || req.path}`;
+const PROXY_KEY_WARN_INTERVAL_MS = 60_000;
+let lastProxyKeyWarning = 0;
+
+/** A proxy address as the `ip` key means every client behind it shares one budget. */
+function warnIfProxyKey(ip: string, now: number): void {
+  if (now - lastProxyKeyWarning < PROXY_KEY_WARN_INTERVAL_MS || !isTrustedProxyAddress(ip)) return;
+  lastProxyKeyWarning = now;
+  logger.warn('Rate limiter ip key is a configured proxy address; check that the proxy sets X-Forwarded-For', { ip });
+}
+
+async function evaluate(req: Request, endpoint: string): Promise<Decision> {
+  const now = Date.now();
+  const ip = clientIp(req);
+  warnIfProxyKey(ip, now);
   const keys: Array<[Layer, string]> = [
     ['global', 'global'],
     ['ip', `ip:${ip}`],
     ['endpoint', `endpoint:${endpoint}`],
   ];
   const degraded = !(await ensureRedis());
-  let governing: Decision | null = null;
+  const windowMs = config.rateLimitWindowMs;
+  const windowStart = now - (now % windowMs);
+  const reset = Math.ceil((windowStart + windowMs) / 1000);
+
+  let strictest: Decision | null = null;
   for (const [layer, key] of keys) {
     const limit = adjustedLimit(layer, req, degraded);
-    const cacheKey = `${layer}:${key}:${limit}`;
-    const cached = cache.get(cacheKey);
-    let decision: Decision;
-    if (cached && cached.expires > Date.now()) {
-      decision = cached.decision;
-    } else {
-      const { count, reset } = await increment(key, degraded);
-      decision = {
-        allowed: count <= limit,
-        layer,
-        limit,
-        remaining: Math.max(0, limit - count),
-        reset,
-        consumed: count,
-        degraded,
-      };
-      cache.set(cacheKey, { expires: Date.now() + 50, decision });
+    const cacheKey = `${layer}:${key}:${limit}:${windowStart}`;
+    const cached = blockCache.get(cacheKey);
+    if (cached && cached.expires > now) {
+      const current = await readCount(key, degraded, windowStart);
+      if (current !== null) {
+        strictest = stricter(strictest, {
+          allowed: false,
+          layer,
+          limit,
+          remaining: 0,
+          reset,
+          consumed: current,
+          degraded,
+        });
+        continue;
+      }
     }
-    if (!decision.allowed) return decision;
-    if (!governing || decision.limit < governing.limit) governing = decision;
+    const { count } = await increment(key, degraded, windowStart, reset);
+    const decision: Decision = {
+      allowed: count <= limit,
+      layer,
+      limit,
+      remaining: Math.max(0, limit - count),
+      reset,
+      consumed: count,
+      degraded,
+    };
+    if (!decision.allowed) setBlockCache(cacheKey, now, decision);
+    strictest = stricter(strictest, decision);
   }
-  return governing as Decision;
+  return strictest as Decision;
 }
 
 export async function distributedRateLimiter(req: Request, res: Response, next: NextFunction): Promise<void> {
   if (req.path === '/metrics') return next();
-  const decision = await evaluate(req);
+  const endpoint = endpointTemplate(req);
+  const decision = await evaluate(req, endpoint);
   res.set('X-RateLimit-Limit', String(decision.limit));
   res.set('X-RateLimit-Remaining', String(decision.remaining));
   res.set('X-RateLimit-Reset', String(decision.reset));
@@ -238,7 +265,7 @@ export async function distributedRateLimiter(req: Request, res: Response, next: 
   rateLimitDecisionsTotal.inc({
     layer: decision.layer,
     tenant: String(req.headers['x-api-key'] || 'anonymous'),
-    endpoint: `${req.method}:${req.path}`,
+    endpoint,
     result: decision.allowed ? 'allowed' : 'blocked',
   });
   if (!decision.allowed) {

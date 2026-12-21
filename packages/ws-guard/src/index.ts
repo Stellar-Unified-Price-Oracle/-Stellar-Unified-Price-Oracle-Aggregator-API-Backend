@@ -361,18 +361,18 @@ export class WsGuardCore {
     if (typeof forwarded === 'string' && forwarded.length > 0) {
       chain = parseForwardedHeader(forwarded)
         .map((hop) => unwrapForwardedHost(hop.for))
-        .slice(0, maxHops);
+        .slice(-maxHops);
     } else if (typeof xff === 'string' && xff.length > 0) {
       chain = xff
         .split(',')
         .map((hop) => unwrapForwardedHost(hop))
-        .slice(0, maxHops);
+        .slice(-maxHops);
     } else if (Array.isArray(xff) && xff.length > 0) {
       chain = xff
         .join(',')
         .split(',')
         .map((hop) => unwrapForwardedHost(hop))
-        .slice(0, maxHops);
+        .slice(-maxHops);
     }
 
     // `chain` is ordered closest-to-server first (X-Forwarded-For semantics).

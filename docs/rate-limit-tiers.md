@@ -26,7 +26,7 @@ trusted, and is ignored otherwise (issue #594).
 
 ### `TRUSTED_PROXY_IPS`
 
-Comma-separated IPs or IPv4 CIDRs (for example `10.0.0.0/8, 192.0.2.10`) that
+Comma-separated IPs or IPv4/IPv6 CIDRs (for example `10.0.0.0/8, fd00::/8, 192.0.2.10`) that
 identify the load balancer/CDN in front of the API. The setting is read from
 the environment at request time.
 
@@ -34,9 +34,10 @@ the environment at request time.
   `x-geo-region`, `cf-ipcountry` and similar headers are stripped from
   consideration entirely. The limit is exactly the configured base value, so a
   client cannot raise its own ceiling by sending headers.
-- **Trusted peer**: the first `X-Forwarded-For` hop is treated as the real
-  client address (used for the per-IP layer and for WebSocket upgrade
-  limits — the WebSocket guard uses the same helper), and edge-injected region
+- **Trusted peer**: the right-most `X-Forwarded-For` hop that is not itself
+  a trusted proxy is treated as the real client address (used for the per-IP layer and for WebSocket upgrade
+  limits — the WebSocket guard applies the same rule to its own
+  `WS_TRUSTED_PROXY_CIDRS` setting), and edge-injected region
   headers are believed because the proxy rewrote them from its own verdict.
 
 ### Region shaping (`x-geo-region`, `cf-ipcountry`)

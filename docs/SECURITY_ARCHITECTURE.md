@@ -151,8 +151,9 @@ The WebSocket endpoint (`PriceWebSocketServer`) enforces, in order:
 1. **API-key authentication on upgrade** — `validateWebSocketApiKey(req)`
    rejects connections without a valid key before the socket is accepted
    (`1008` + `UNAUTHORIZED`).
-2. **CSRF tokens** (`csrf.ts`, issue #40) — a stateless HMAC-SHA256 token over
-   the issue timestamp (`issueWsCsrfToken`) must be presented as the `token`
+2. **CSRF tokens** (`csrf.ts`, issue #40) — a single-use HMAC-SHA256 token over
+   the issue time, a nonce, the API key and the request `Origin`
+   (`issueWsCsrfToken`, issued only to authenticated callers) must be presented as the `token`
    query parameter; it carries an expiry and cannot be forged by a cross-site
    attacker who never sees `WS_CSRF_SECRET`.  The upgrade guard verifies it
    in `verifyClient` before any connection is opened.
