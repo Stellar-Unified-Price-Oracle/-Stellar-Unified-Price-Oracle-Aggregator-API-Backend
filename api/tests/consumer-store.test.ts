@@ -105,8 +105,8 @@ describe('consumer store — usage export', () => {
     resetForTesting();
   });
   it('exports only the calling tenant key prefix', () => {
-    recordUsageEvent({ endpoint: '/api/v1/prices/XLM', method: 'GET', apiKeyPrefix: 'tenant-a', asset: 'XLM', status: 200, timestamp: Date.now() });
-    recordUsageEvent({ endpoint: '/api/v1/prices/BTC', method: 'GET', apiKeyPrefix: 'tenant-b', asset: 'BTC', status: 200, timestamp: Date.now() });
+    recordUsageEvent({ endpoint: '/api/v1/prices/XLM', method: 'GET', tenantId: 'tenant-a', asset: 'XLM', status: 200, timestamp: Date.now() });
+    recordUsageEvent({ endpoint: '/api/v1/prices/BTC', method: 'GET', tenantId: 'tenant-b', asset: 'BTC', status: 200, timestamp: Date.now() });
 
     const exported = exportUsage('tenant-a');
     expect(exported.totalRequests).toBe(1);
@@ -122,8 +122,8 @@ describe('consumer store — usage export', () => {
   it('filters by time window', () => {
     const old = Date.now() - 200_000;
     const recent = Date.now();
-    recordUsageEvent({ endpoint: '/x', method: 'GET', apiKeyPrefix: 't', asset: 'XLM', status: 200, timestamp: old });
-    recordUsageEvent({ endpoint: '/x', method: 'GET', apiKeyPrefix: 't', asset: 'XLM', status: 200, timestamp: recent });
+    recordUsageEvent({ endpoint: '/x', method: 'GET', tenantId: 't', asset: 'XLM', status: 200, timestamp: old });
+    recordUsageEvent({ endpoint: '/x', method: 'GET', tenantId: 't', asset: 'XLM', status: 200, timestamp: recent });
 
     const n = Math.floor(Date.now() / 1000);
     const exported = exportUsage('t', n - 60, n + 60);
@@ -139,7 +139,7 @@ describe('consumer store — usage export', () => {
 
 describe('consumer store — recordUsageEvent', () => {
   it('delegates to usageAnalytics without throwing', () => {
-    recordUsageEvent({ endpoint: '/api/v1/prices', method: 'GET', apiKeyPrefix: 't', status: 200, timestamp: Date.now() });
+    recordUsageEvent({ endpoint: '/api/v1/prices', method: 'GET', tenantId: 't', status: 200, timestamp: Date.now() });
     expect(true).toBe(true);
   });
 });

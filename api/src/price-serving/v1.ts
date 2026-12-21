@@ -3,6 +3,7 @@ import {
   HistoryQuerySchema,
   CursorHistoryQuerySchema,
   OffsetQuerySchema,
+  assetParam,
   formatValidationResponse,
 } from './validation';
 import { readAssetPrices, readPriceHistory, readPriceHistoryCursor } from './price-store';
@@ -29,14 +30,16 @@ import { getConsistencyObjective, evaluateConsistency } from './consistency-obje
 const router = Router();
 let pricesCache: HybridCache<unknown>;
 
+router.param('asset', assetParam(formatValidationResponse));
+
 router.use(complianceRoutes);
 
 export function initializeCache(cache: HybridCache<unknown>): void {
   pricesCache = cache;
 }
 
-router.use(['/prices', '/prices/:asset'], conditionalCache);
-router.use(['/prices', '/prices/:asset'], latencyFreshnessMiddleware());
+router.use('/prices', conditionalCache);
+router.use('/prices', latencyFreshnessMiddleware());
 
 router.get('/', (_req: Request, res: Response) => {
   res.json({
@@ -147,7 +150,7 @@ router.get('/prices', async (req: Request, res: Response) => {
 });
 
 router.get('/prices/:asset', async (req: Request, res: Response) => {
-  const asset = req.params.asset.toUpperCase();
+  const asset = req.params.asset;
   
   // Publish PriceRequestedEvent
   eventBus.publish({
@@ -196,7 +199,7 @@ router.get('/prices/:asset', async (req: Request, res: Response) => {
 // Links a price to its catalog version, aggregation policy, source set, and
 // observation-time semantics.
 router.get('/prices/:asset/provenance', async (req: Request, res: Response) => {
-  const asset = req.params.asset.toUpperCase();
+  const asset = req.params.asset;
 
   const prices = await readAssetPrices();
   const price = prices.find((p) => p.asset === asset);
@@ -216,6 +219,7 @@ router.get('/prices/:asset/provenance', async (req: Request, res: Response) => {
       timestamp: price.timestamp,
       observedAt: price.observedAt,
       fetchedAt: price.fetchedAt,
+      ageVerified: price.ageVerified,
     },
     '/api/v1',
   );

@@ -3,6 +3,7 @@ import { Logger } from 'winston';
 import { config } from './config';
 import { ManagedPool, ManagedPoolOptions, PoolStats } from './db-pool';
 import { dbReplicaHealthy, dbReplicaLagSeconds } from '../observability/metrics';
+import type { StoredAggregate } from '../price-serving/price-store';
 
 export interface PriceHistory {
   id?: number;
@@ -151,6 +152,12 @@ export class DatabaseClient {
       CREATE INDEX IF NOT EXISTS idx_price_history_asset_timestamp ON price_history(asset, timestamp DESC);
       CREATE UNIQUE INDEX IF NOT EXISTS uq_price_history_asset_source_ts
         ON price_history(asset, source, timestamp);
+
+      CREATE TABLE IF NOT EXISTS price_aggregates (
+        asset VARCHAR(56) PRIMARY KEY,
+        computed_at BIGINT NOT NULL,
+        payload JSONB NOT NULL
+      );
     `);
   }
 
@@ -327,6 +334,14 @@ export class DatabaseClient {
       this.logger.error('Failed to query price history', err);
       throw err;
     }
+  }
+
+  async getLatestAggregates(): Promise<StoredAggregate[]> {
+    if (!this.initialized) throw new Error('Database not initialized');
+    const result = await this.readQuery<{ payload: StoredAggregate }>(
+      'SELECT payload FROM price_aggregates ORDER BY asset',
+    );
+    return result.rows.map((row) => row.payload);
   }
 
   async getAllLatestPrices(): Promise<PriceHistory[]> {

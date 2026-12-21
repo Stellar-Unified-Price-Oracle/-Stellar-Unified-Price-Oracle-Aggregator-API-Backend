@@ -3,7 +3,7 @@
 export interface UsageEvent {
   endpoint: string;
   method: string;
-  apiKeyPrefix: string;
+  tenantId: string;
   asset?: string;
   status: number;
   timestamp: number;
@@ -73,7 +73,7 @@ export class UsageAnalytics {
     }
     bucket.count += 1;
     bump(bucket.byEndpoint, `${event.method} ${event.endpoint}`);
-    bump(bucket.byKey, event.apiKeyPrefix);
+    bump(bucket.byKey, event.tenantId);
     if (event.asset) bump(bucket.byAsset, event.asset);
   }
 

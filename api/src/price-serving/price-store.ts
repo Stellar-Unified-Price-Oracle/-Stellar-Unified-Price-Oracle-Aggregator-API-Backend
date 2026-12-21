@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import type { ApiPrice, HistoricalPriceEntry } from '@stellar-oracle/types';
+import type { AggregatedPrice, ApiPrice, HistoricalPriceEntry, OracleSourceName } from '@stellar-oracle/types';
 import { DatabaseClient, type PriceHistory } from '../infrastructure/database';
 import { decrypt, encrypt, isEncrypted, isEncryptionConfigured } from '../governance/crypto';
 import { decodeCursor } from './pagination';
@@ -177,7 +177,64 @@ export function consistencyObjectiveFor(
   };
 }
 
+export type StoredAggregate = AggregatedPrice & { fetchedAt?: number | null };
+
+function aggregateToApiPrice(aggregate: StoredAggregate): ApiPrice {
+  return {
+    asset: aggregate.asset,
+    price: aggregate.price,
+    decimals: aggregate.decimals,
+    source: 'aggregate',
+    sources: aggregate.sources,
+    timestamp: aggregate.timestamp,
+    observedAt: aggregate.observedAt ?? null,
+    fetchedAt: aggregate.fetchedAt ?? null,
+    computedAt: aggregate.computedAt,
+    ageVerified: aggregate.ageVerified,
+    confidence: aggregate.confidence,
+    degradationLevel: aggregate.degradationLevel,
+    stale: aggregate.stale,
+    quorumMet: aggregate.quorumMet,
+    publishable: aggregate.publishable,
+    anomaly: aggregate.anomaly,
+    consistency: priceConsistencyMetadata('live-prices', aggregate.timestamp),
+  };
+}
+
+/** Latest aggregate per asset, as written by the aggregator each round. */
+async function readAggregates(): Promise<ApiPrice[]> {
+  if (db && db.isInitialized()) {
+    try {
+      return (await db.getLatestAggregates()).map(aggregateToApiPrice);
+    } catch (err) {
+      logger.error('Failed to read aggregates from database, falling back to files', err);
+    }
+  }
+  if (!fs.existsSync(DATA_DIR)) return [];
+  const aggregates: ApiPrice[] = [];
+  for (const file of fs.readdirSync(DATA_DIR)) {
+    if (!file.startsWith('aggregate-') || !file.endsWith('.json')) continue;
+    try {
+      const raw = fs.readFileSync(path.join(DATA_DIR, file), 'utf-8');
+      aggregates.push(aggregateToApiPrice(JSON.parse(isEncrypted(raw) ? decrypt(raw) : raw) as StoredAggregate));
+    } catch (err) {
+      logger.error('Skipping unreadable aggregate file', { file, message: describeCause(err) });
+    }
+  }
+  return aggregates;
+}
+
+/**
+ * Current price per asset: the stored aggregate, or the newest single-source
+ * observation for an asset that has no aggregate yet.
+ */
 export async function readAssetPrices(): Promise<ApiPrice[]> {
+  const prices = new Map((await readLatestObservations()).map((p) => [p.asset, p]));
+  for (const aggregate of await readAggregates()) prices.set(aggregate.asset, aggregate);
+  return Array.from(prices.values());
+}
+
+async function readLatestObservations(): Promise<ApiPrice[]> {
   if (db && db.isInitialized()) {
     try {
       const prices = await db.getAllLatestPrices();
@@ -186,6 +243,7 @@ export async function readAssetPrices(): Promise<ApiPrice[]> {
         price: p.price,
         decimals: p.decimals,
         source: p.source,
+        sources: [p.source as OracleSourceName],
         timestamp: p.timestamp,
         consistency: priceConsistencyMetadata('live-prices', p.timestamp),
       }));
@@ -211,6 +269,7 @@ export async function readAssetPrices(): Promise<ApiPrice[]> {
           price: latest.price as string,
           decimals: latest.decimals as number,
           source: latest.source as string,
+          sources: [latest.source as OracleSourceName],
           timestamp: latest.timestamp as number,
           consistency: priceConsistencyMetadata('live-prices', latest.timestamp as number),
         });

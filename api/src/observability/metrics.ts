@@ -304,8 +304,8 @@ register.registerMetric(apiCallsByEndpoint);
 
 export const rateLimitDecisionsTotal = new client.Counter({
   name: 'rate_limit_decisions_total',
-  help: 'Rate limit decisions by layer, tenant, endpoint, and result',
-  labelNames: ['layer', 'tenant', 'endpoint', 'result'],
+  help: 'Rate limit decisions by layer, key tier, endpoint, and result',
+  labelNames: ['layer', 'tier', 'endpoint', 'result'],
 });
 register.registerMetric(rateLimitDecisionsTotal);
 

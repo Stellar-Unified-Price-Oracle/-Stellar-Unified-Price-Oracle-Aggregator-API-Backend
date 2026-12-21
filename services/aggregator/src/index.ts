@@ -11,6 +11,7 @@ import { ContractPublisher } from './contract-publishing/publisher';
 import { historyWriter, type HistoryRoundEntry } from './persistence/history-writer';
 import { ObservationDeduper, recordDuplicateSkip } from './persistence/observation-dedupe';
 import { appendUptimeSnapshot } from './persistence/uptime-history';
+import { saveAggregates, toStoredAggregate } from './persistence/aggregate-store';
 import { FileArchivalService } from './persistence/file-archival';
 import { RegionPriceReplicator } from './replication/region-price-replicator';
 import { RegionQuarantineManager } from './replication/region-quarantine';
@@ -333,6 +334,12 @@ async function poll(signal?: AbortSignal): Promise<AggregatedPrice[]> {
     recordProviderConcentration(concentration);
   }
   pipelineStageLatencyMs.observe({ stage: 'aggregation', status: 'ok' }, performance.now() - aggregationStarted);
+
+  await saveAggregates(
+    aggregated.map((ap) => toStoredAggregate(ap, aggregator.getSourcePricesForAsset(ap.asset))),
+    db,
+  );
+  throwIfAborted(signal);
 
   // Dashboard series (issue #1063): per-source circuit breaker state.
   for (const [source, status] of Object.entries(sourceCircuitBreaker.getAllStatuses())) {

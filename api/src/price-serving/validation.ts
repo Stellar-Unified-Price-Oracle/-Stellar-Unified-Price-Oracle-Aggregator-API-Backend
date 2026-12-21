@@ -1,3 +1,4 @@
+import type { NextFunction, Request, Response } from 'express';
 import { z, ZodError } from 'zod';
 import { PAGINATION_DEFAULTS } from './pagination';
 
@@ -6,14 +7,15 @@ const normalizeAsset = (value: unknown): unknown => {
   return value.trim().toUpperCase();
 };
 
-const assetValidator = z.preprocess(
+/** 1-12 character symbol or 56-character Soroban contract ID; no other characters. */
+export function isValidAsset(value: string): boolean {
+  return /^(?:[A-Z0-9]{1,12}|C[A-Z0-9]{55})$/.test(value);
+}
+
+export const assetValidator = z.preprocess(
   normalizeAsset,
   z.string().trim().min(1).refine(
-    (val) => {
-      if (/^[A-Z0-9]{1,12}$/.test(val)) return true;
-      if (val.startsWith('C') && val.length === 56) return true;
-      return false;
-    },
+    isValidAsset,
     { message: 'Invalid asset: must be a 1-12 character uppercase symbol (e.g. XLM, USDC) or a 56-character Soroban contract ID starting with C' },
   ),
 );
@@ -124,5 +126,21 @@ export function formatValidationResponse(error: ZodError) {
       message: `Validation failed: ${errors.map((e) => e.message).join('; ')}`,
       fields: errors,
     },
+  };
+}
+
+/**
+ * `router.param('asset', ...)` handler: rejects an invalid asset with a 400
+ * before any route runs and hands routes the normalized symbol.
+ */
+export function assetParam(envelope: (error: ZodError) => unknown) {
+  return (req: Request, res: Response, next: NextFunction, value: string): void => {
+    const parsed = z.object({ asset: assetValidator }).safeParse({ asset: value });
+    if (!parsed.success) {
+      res.status(400).json(envelope(parsed.error));
+      return;
+    }
+    req.params.asset = parsed.data.asset;
+    next();
   };
 }

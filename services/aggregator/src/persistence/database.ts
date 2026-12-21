@@ -1,6 +1,7 @@
 import { Pool, PoolClient } from 'pg';
 import { Logger } from 'winston';
 import { config } from '../infrastructure/config';
+import type { StoredAggregate } from './aggregate-store';
 
 export interface PriceHistory {
   id?: number;
@@ -70,6 +71,12 @@ export class DatabaseClient {
       -- De-duplicate identical samples so JSON migration can be re-run idempotently.
       CREATE UNIQUE INDEX IF NOT EXISTS uq_price_history_asset_source_ts
         ON price_history(asset, source, timestamp);
+
+      CREATE TABLE IF NOT EXISTS price_aggregates (
+        asset VARCHAR(56) PRIMARY KEY,
+        computed_at BIGINT NOT NULL,
+        payload JSONB NOT NULL
+      );
     `);
   }
 
@@ -156,6 +163,19 @@ export class DatabaseClient {
     }
 
     throw lastError;
+  }
+
+  /** Keep only the newest aggregate per asset. */
+  async saveAggregate(aggregate: StoredAggregate): Promise<void> {
+    if (!this.initialized) throw new Error('Database not initialized');
+    await this.pool.query(
+      `INSERT INTO price_aggregates (asset, computed_at, payload)
+       VALUES ($1, $2, $3)
+       ON CONFLICT (asset) DO UPDATE
+         SET computed_at = EXCLUDED.computed_at, payload = EXCLUDED.payload
+         WHERE price_aggregates.computed_at <= EXCLUDED.computed_at`,
+      [aggregate.asset, aggregate.computedAt ?? Math.floor(Date.now() / 1000), JSON.stringify(aggregate)],
+    );
   }
 
   async getHistoricalPrices(

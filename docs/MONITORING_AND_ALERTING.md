@@ -62,8 +62,10 @@ targets; point the Prometheus `scrape_configs` at:
 - `http://localhost:3000/metrics` (API)
 - `http://localhost:4002/metrics` (Aggregator)
 
-The `/metrics` endpoint is **unauthenticated by default** so Prometheus can
-scrape it; do not expose the monitoring endpoints publicly in production (see
+The API's `/metrics` requires `Authorization: Bearer <METRICS_AUTH_TOKEN>`. If
+the token is not set, the endpoint returns 403 in production and is open
+elsewhere. Configure the scrape job with `authorization.credentials_file`. The
+aggregator's `/metrics` is unauthenticated; do not expose the monitoring endpoints publicly in production (see
 [§7 Security](#7-security-considerations)).
 
 ---
@@ -81,7 +83,7 @@ scrape it; do not expose the monitoring endpoints publicly in production (see
 | `cache_hits_total` / `cache_misses_total` | Counter | Cache effectiveness |
 | `circuit_breaker_active` | Gauge | 1 while an outbound circuit-breaker is open |
 | `circuit_breaker_triggered_total` | Counter | Times a circuit-breaker tripped |
-| `rate_limit_decisions_total{action}` | Counter | Rate-limiter allow/block decisions |
+| `rate_limit_decisions_total{layer,tier,endpoint,result}` | Counter | Rate-limiter allow/block decisions |
 | `ws_api_connections_active` | Gauge | Live WebSocket connections |
 | `ws_api_errors_total` | Counter | WebSocket errors |
 | `db_query_duration_seconds` / `db_query_errors_total` | Histogram/Counter | DB health |

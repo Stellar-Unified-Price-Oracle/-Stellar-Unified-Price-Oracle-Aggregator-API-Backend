@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { auditLog } from './audit-logger';
 import { rbacDeniedTotal } from '../observability/metrics';
+import { callerIdentity, displayPrefix } from './tenant';
 
 export type Role = 'admin' | 'operator' | 'viewer';
 
@@ -231,7 +232,7 @@ export function denyAuthorization(
 ): void {
   const role = req.userRole ?? 'unknown';
   const route = routeOf(req);
-  const keyPrefix = req.apiKey ? req.apiKey.substring(0, 8) : 'unknown';
+  const keyPrefix = req.apiKey ? displayPrefix(req.apiKey) : 'unknown';
 
   const denial: AuthzDenial = {
     timestamp: Date.now(),
@@ -251,6 +252,7 @@ export function denyAuthorization(
   auditLog('authz.denied', {
     ip: req.ip,
     userAgent: req.headers?.['user-agent'],
+    tenantId: callerIdentity(req).tenantId,
     apiKeyPrefix: keyPrefix,
     details: { reason, role, route, ...extra },
   });

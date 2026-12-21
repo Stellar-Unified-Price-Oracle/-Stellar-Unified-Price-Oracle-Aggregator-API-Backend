@@ -200,16 +200,21 @@ async function evaluate(req: Request): Promise<Decision> {
     ['endpoint', `endpoint:${endpoint}`],
   ];
   const degraded = !(await ensureRedis());
+  const windowMs = config.rateLimitWindowMs;
   let governing: Decision | null = null;
   for (const [layer, key] of keys) {
+    const now = Date.now();
+    const windowStart = Math.floor(now / windowMs) * windowMs;
+    const reset = Math.ceil((windowStart + windowMs) / 1000);
     const limit = adjustedLimit(layer, req, degraded);
-    const cacheKey = `${layer}:${key}:${limit}`;
-    const cached = cache.get(cacheKey);
+    const cacheKey = `${windowStart}:${key}:${limit}`;
+    const cached = blockCache.get(cacheKey);
     let decision: Decision;
-    if (cached && cached.expires > Date.now()) {
-      decision = cached.decision;
+    if (cached && cached.expires > now) {
+      const consumed = (await readCount(key, degraded, windowStart)) ?? cached.decision.consumed;
+      decision = { ...cached.decision, consumed };
     } else {
-      const { count, reset } = await increment(key, degraded);
+      const { count } = await increment(key, degraded, windowStart, reset);
       decision = {
         allowed: count <= limit,
         layer,
@@ -219,12 +224,16 @@ async function evaluate(req: Request): Promise<Decision> {
         consumed: count,
         degraded,
       };
-      cache.set(cacheKey, { expires: Date.now() + 50, decision });
+      if (!decision.allowed) setBlockCache(cacheKey, now, decision);
     }
-    if (!decision.allowed) return decision;
-    if (!governing || decision.limit < governing.limit) governing = decision;
+    governing = stricter(governing, decision);
   }
   return governing as Decision;
+}
+
+/** Bounded endpoint label: the matched route template, never the raw path. */
+function endpointLabel(req: Request): string {
+  return req.route ? `${req.method}:${req.baseUrl ?? ''}${String(req.route.path)}` : 'unmatched';
 }
 
 export async function distributedRateLimiter(req: Request, res: Response, next: NextFunction): Promise<void> {
@@ -235,11 +244,15 @@ export async function distributedRateLimiter(req: Request, res: Response, next: 
   res.set('X-RateLimit-Reset', String(decision.reset));
   res.set('X-RateLimit-Consumed', String(decision.consumed));
   if (decision.degraded) res.set('X-RateLimit-Degraded', 'local');
-  rateLimitDecisionsTotal.inc({
-    layer: decision.layer,
-    tenant: String(req.headers['x-api-key'] || 'anonymous'),
-    endpoint: `${req.method}:${req.path}`,
-    result: decision.allowed ? 'allowed' : 'blocked',
+  // Recorded once the response is finished: the route and the authenticated
+  // tier are only known after this middleware has run.
+  res.on('finish', () => {
+    rateLimitDecisionsTotal.inc({
+      layer: decision.layer,
+      tier: req.apiKeyTier ?? 'anonymous',
+      endpoint: endpointLabel(req),
+      result: decision.allowed ? 'allowed' : 'blocked',
+    });
   });
   if (!decision.allowed) {
     const retryAfter = Math.max(1, decision.reset - Math.floor(Date.now() / 1000));

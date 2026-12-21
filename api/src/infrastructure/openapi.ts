@@ -147,7 +147,21 @@ const options: swaggerJsdoc.Options = {
             },
           ],
           responses: {
-            200: { description: 'Provenance for the requested asset price' },
+            200: {
+              description: 'Provenance for the requested asset price',
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      success: { type: 'boolean' },
+                      data: { $ref: '#/components/schemas/PriceProvenance' },
+                    },
+                  },
+                },
+              },
+            },
+            400: { description: 'Invalid asset' },
             404: { description: 'Asset not found' },
           },
         },
@@ -675,6 +689,42 @@ const options: swaggerJsdoc.Options = {
     },
     components: {
       schemas: {
+        PriceProvenance: {
+          type: 'object',
+          required: [
+            'asset', 'price', 'decimals', 'timestamp', 'observedAt', 'catalogVersion', 'aggregationPolicy',
+            'sourceSet', 'observationTimeSemantics', 'provenanceId', 'verificationUrl',
+          ],
+          properties: {
+            asset: { type: 'string', example: 'XLM' },
+            price: { type: 'string' },
+            decimals: { type: 'integer' },
+            timestamp: { type: 'integer', description: 'Unix seconds' },
+            observedAt: { type: 'integer', nullable: true, description: 'Provider observation time, or null when unverified' },
+            catalogVersion: { type: 'string' },
+            aggregationPolicy: {
+              type: 'object',
+              required: ['strategy', 'sourceCount', 'minSources'],
+              properties: {
+                strategy: { type: 'string', example: 'median' },
+                sourceCount: { type: 'integer', nullable: true, description: 'Contributing sources, or null when unknown' },
+                minSources: { type: 'integer' },
+              },
+            },
+            sourceSet: { type: 'array', items: { type: 'string' } },
+            observationTimeSemantics: {
+              type: 'object',
+              required: ['ageVerified'],
+              properties: {
+                observedAt: { type: 'integer', nullable: true },
+                fetchedAt: { type: 'integer', nullable: true },
+                ageVerified: { type: 'boolean' },
+              },
+            },
+            provenanceId: { type: 'string' },
+            verificationUrl: { type: 'string' },
+          },
+        },
         HalLink: {
           type: 'object',
           properties: {

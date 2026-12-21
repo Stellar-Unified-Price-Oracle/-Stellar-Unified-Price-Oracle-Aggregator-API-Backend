@@ -11,6 +11,7 @@ import { requireRole } from '../governance/rbac';
 import { adminAuthMiddleware } from '../governance/auth';
 import { feedCatalogService } from '../feeds/feed-service';
 import type { FeedTransition } from '../feeds/feed-lifecycle';
+import { tenantOf } from '../governance/tenant';
 
 const router = Router();
 const ADMIN_KEY_PREFIX = process.env.ADMIN_KEY_PREFIX || 'admin_';
@@ -149,7 +150,7 @@ router.post('/feeds/:feedId/transitions', requireRole('operator', 'feeds:write')
   const result = feedCatalogService.applyTransition({
     feedId: req.params.feedId,
     transition: transition as FeedTransition,
-    actor: req.apiKey?.substring(0, 8) ?? 'unknown',
+    actor: tenantOf(req),
     role: req.userRole ?? 'viewer',
     reason,
     metadata,
@@ -173,7 +174,7 @@ router.post('/feeds/:feedId/aliases', requireRole('operator', 'feeds:write'), (r
     sunsetAt,
     notice,
     registeredAt: new Date().toISOString(),
-    registeredBy: req.apiKey?.substring(0, 8) ?? 'unknown',
+    registeredBy: tenantOf(req),
   });
   if (!result.ok) {
     return res.status(409).json({

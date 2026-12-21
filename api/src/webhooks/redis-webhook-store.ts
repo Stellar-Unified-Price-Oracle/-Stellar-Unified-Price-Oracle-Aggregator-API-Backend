@@ -114,9 +114,9 @@ export class RedisWebhookStore implements WebhookStore {
     });
   }
 
-  async listDeadLetters(apiKeyPrefix?: string): Promise<DeadLetterEntry[]> {
+  async listDeadLetters(tenantId?: string): Promise<DeadLetterEntry[]> {
     const all = await this.readDeadLetters();
-    const filtered = apiKeyPrefix ? all.filter((e) => e.apiKeyPrefix === apiKeyPrefix) : all;
+    const filtered = tenantId ? all.filter((e) => e.tenantId === tenantId) : all;
     return filtered.sort((a, b) => a.createdAt - b.createdAt);
   }
 

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { Router, Request, Response } from 'express';
-import { AssetQuerySchema, HistoryQuerySchema, formatValidationResponse } from './validation';
+import { AssetQuerySchema, HistoryQuerySchema, assetParam, isValidAsset, formatValidationResponse } from './validation';
 import { readAssetPrices, readPriceHistory } from './price-store';
 import { estimateRequestCost } from './cost-estimate';
 import type { ApiPrice } from '@stellar-oracle/types';
@@ -13,16 +13,22 @@ import { freshnessThresholdSeconds } from '@stellar-oracle/types';
 import { buildPriceProvenance } from './consumer/price-provenance';
 import { latencyFreshnessMiddleware } from './consumer/latency-freshness';
 
-type PriceConfidence = 'high' | 'medium' | 'low';
+type PriceConfidence = 'high' | 'medium' | 'low' | 'unknown';
 
 type EnrichedPrice = Omit<ApiPrice, 'confidence'> & {
-  sourceCount: number;
+  /** Number of contributing sources, or null when they are unknown. */
+  sourceCount: number | null;
   confidence: PriceConfidence;
   consistency: ConsistencyObjective;
 };
 
+function sourceCountOf(price: ApiPrice): number | null {
+  return price.sources ? price.sources.length : null;
+}
+
 function priceConfidence(price: ApiPrice): PriceConfidence {
-  const n = Array.isArray(price.sources) ? price.sources.length : 1;
+  const n = sourceCountOf(price);
+  if (n === null) return 'unknown';
   if (n >= 3) return 'high';
   if (n >= 2) return 'medium';
   return 'low';
@@ -38,13 +44,16 @@ function livePriceConsistency(price: ApiPrice): ConsistencyObjective {
 function enrichPrice(price: ApiPrice): EnrichedPrice {
   return {
     ...price,
-    sourceCount: Array.isArray(price.sources) ? price.sources.length : 1,
+    sourceCount: sourceCountOf(price),
     confidence: priceConfidence(price),
     consistency: livePriceConsistency(price),
   };
 }
 
 const router = Router();
+
+router.param('asset', assetParam((error) => v2Fail(formatValidationResponse(error).error)));
+
 let pricesCache: HybridCache<unknown>;
 
 export function initializeCacheV2(cache: HybridCache<unknown>): void {
@@ -53,13 +62,13 @@ export function initializeCacheV2(cache: HybridCache<unknown>): void {
 
 const BATCH_MAX_ASSETS = 50;
 
-router.use(['/prices', '/prices/:asset'], latencyFreshnessMiddleware());
+router.use('/prices', latencyFreshnessMiddleware());
 
 const BatchQuerySchema = z.object({
   assets: z
     .array(
       z.string().min(1).refine(
-        (val) => /^[A-Z0-9]{1,12}$/.test(val) || (val.startsWith('C') && val.length === 56),
+        isValidAsset,
         { message: 'Invalid asset symbol' },
       ),
     )
@@ -109,11 +118,11 @@ router.get('/assets', async (req: Request, res: Response) => {
   const assets = prices.map((p) => ({
     symbol: p.asset,
     decimals: p.decimals ?? 8,
-    sources: Array.isArray(p.sources) ? p.sources : [p.sources],
-    sourceCount: Array.isArray(p.sources) ? p.sources.length : 1,
+    sources: p.sources ?? null,
+    sourceCount: sourceCountOf(p),
     status: 'active',
     lastUpdate: p.timestamp,
-    confidence: Array.isArray(p.sources) ? (p.sources.length >= 3 ? 'high' : p.sources.length >= 2 ? 'medium' : 'low') : 'low',
+    confidence: priceConfidence(p),
   }));
 
   const filtered = status === 'inactive' ? [] : assets;
@@ -287,7 +296,7 @@ router.get('/prices/batch', async (req: Request, res: Response) => {
 });
 
 router.get('/prices/:asset', async (req: Request, res: Response) => {
-  const asset = req.params.asset.toUpperCase();
+  const asset = req.params.asset;
   const cacheKey = `v2:price:${asset}`;
   const cached = await pricesCache.get(cacheKey);
   if (cached) {
@@ -318,7 +327,7 @@ router.get('/prices/:asset', async (req: Request, res: Response) => {
 // Links a price to its catalog version, aggregation policy, source set, and
 // observation-time semantics.
 router.get('/prices/:asset/provenance', async (req: Request, res: Response) => {
-  const asset = req.params.asset.toUpperCase();
+  const asset = req.params.asset;
 
   const prices = await readAssetPrices();
   const price = prices.find((p) => p.asset === asset);
@@ -338,6 +347,7 @@ router.get('/prices/:asset/provenance', async (req: Request, res: Response) => {
       timestamp: price.timestamp,
       observedAt: price.observedAt,
       fetchedAt: price.fetchedAt,
+      ageVerified: price.ageVerified,
     },
     '/api/v2',
   );

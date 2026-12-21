@@ -1,11 +1,12 @@
 import { Request, Response, NextFunction } from 'express';
 
 import { usageAnalytics } from '../services/usage-analytics';
+import { tenantOf } from './tenant';
 
 interface UsageRecord {
   endpoint: string;
   method: string;
-  apiKeyPrefix: string;
+  tenantId: string;
   asset?: string;
   status: number;
   timestamp: number;
@@ -16,7 +17,6 @@ const usageAuditLog: UsageRecord[] = [];
 
 export function usageTrackingMiddleware(req: Request, res: Response, next: NextFunction): void {
   res.on('finish', () => {
-    const apiKeyPrefix = req.apiKey ? req.apiKey.substring(0, 8) : 'anonymous';
     const asset =
       (req.params && (req.params.asset as string | undefined)) ||
       (typeof req.query.asset === 'string' ? req.query.asset : undefined);
@@ -24,7 +24,7 @@ export function usageTrackingMiddleware(req: Request, res: Response, next: NextF
     const record: UsageRecord = {
       endpoint: req.route ? req.baseUrl + req.route.path : req.path,
       method: req.method,
-      apiKeyPrefix,
+      tenantId: tenantOf(req),
       asset: asset ? asset.toUpperCase() : undefined,
       status: res.statusCode,
       timestamp: Date.now(),

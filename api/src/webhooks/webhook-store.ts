@@ -12,6 +12,11 @@ export interface WebhookTrigger {
 export interface WebhookRegistration {
   id: string;
   url: string;
+  /** Owner. Absent on records written before ownership moved off the key prefix. */
+  tenantId?: string;
+  /** Set when a legacy record could not be attributed to a single key. */
+  quarantinedAt?: number;
+  /** Display only; never used for ownership. */
   apiKeyPrefix: string;
   trigger: WebhookTrigger;
   secret: string;
@@ -43,6 +48,11 @@ export interface WebhookDeliveryLog {
 export interface DeadLetterEntry {
   id: string;
   webhookId: string;
+  /** Owner. Absent on records written before ownership moved off the key prefix. */
+  tenantId?: string;
+  /** Set when a legacy record could not be attributed to a single key. */
+  quarantinedAt?: number;
+  /** Display only; never used for ownership. */
   apiKeyPrefix: string;
   url: string;
   trigger: WebhookTrigger;
@@ -74,7 +84,7 @@ export interface WebhookStore {
   listDeliveries(query?: DeliveryQuery): Promise<WebhookDeliveryLog[]>;
   appendDeadLetter(entry: DeadLetterEntry): Promise<void>;
   updateDeadLetter(entry: DeadLetterEntry): Promise<void>;
-  listDeadLetters(apiKeyPrefix?: string): Promise<DeadLetterEntry[]>;
+  listDeadLetters(tenantId?: string): Promise<DeadLetterEntry[]>;
   getDeadLetter(id: string): Promise<DeadLetterEntry | undefined>;
   prune(): Promise<void>;
   clear(): Promise<void>;

@@ -66,6 +66,7 @@ interface MockRes {
   set(key: string, value: string): MockRes;
   status(code: number): MockRes;
   json(payload: unknown): MockRes;
+  on(): MockRes;
 }
 
 function makeRes(): MockRes {
@@ -82,6 +83,9 @@ function makeRes(): MockRes {
     },
     json(payload) {
       res.body = payload;
+      return res;
+    },
+    on() {
       return res;
     },
   };

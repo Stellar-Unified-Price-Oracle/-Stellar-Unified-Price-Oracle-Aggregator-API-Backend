@@ -14,6 +14,7 @@ import {
   type DsarStatus,
   type DsarStore,
 } from './dsar-store';
+import { tenantOf } from './tenant';
 
 type AuditResult = 'success' | 'failure' | 'denied';
 
@@ -147,7 +148,7 @@ export function getDataSubjectRequests(subjectId: string): DsarRecord[] {
 }
 
 function actorOf(req: Request): string {
-  return req.apiKey ? req.apiKey.substring(0, 8) : 'anonymous';
+  return tenantOf(req);
 }
 
 async function createDataSubjectRequest(
@@ -377,7 +378,7 @@ export function recordComplianceAudit(
   result: AuditResult,
   details?: Record<string, unknown>,
 ): ComplianceAuditEntry {
-  const actor = req.apiKey ? req.apiKey.substring(0, 8) : 'anonymous';
+  const actor = tenantOf(req);
   const entryWithoutHash: Omit<ComplianceAuditEntry, 'hash'> = {
     timestampNs: timestampNs(),
     eventType,
