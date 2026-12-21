@@ -21,6 +21,7 @@ import {
 const DATA_DIR = process.env.HISTORY_DIR
   ? path.resolve(process.env.HISTORY_DIR)
   : path.resolve(__dirname, '../../data');
+const AGGREGATED_FILE = path.join(DATA_DIR, 'aggregated-prices.json');
 const HISTORY_FILE = (asset: string) => path.join(DATA_DIR, `history-${asset.toLowerCase()}.json`);
 let db: DatabaseClient | null = null;
 
@@ -177,7 +178,64 @@ export function consistencyObjectiveFor(
   };
 }
 
+function toAggregateApiPrice(row: Record<string, unknown>): ApiPrice {
+  const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
+  const timestamp = Number(row.timestamp);
+  const quorum = typeof row.quorum === 'string' ? JSON.parse(row.quorum) : row.quorum;
+  return {
+    asset: String(row.asset),
+    price: String(row.price),
+    decimals: Number(row.decimals),
+    source: 'aggregate',
+    sources: (row.sources ?? []) as ApiPrice['sources'],
+    timestamp,
+    observedAt: num(row.observedAt ?? row.observed_at),
+    computedAt: num(row.computedAt ?? row.computed_at) ?? undefined,
+    confidence: Number(row.confidence),
+    degradationLevel: (row.degradationLevel ?? row.degradation_level) as ApiPrice['degradationLevel'],
+    stale: Boolean(row.stale),
+    quorumMet: (row.quorumMet ?? row.quorum_met ?? undefined) as boolean | undefined,
+    publishable: (row.publishable ?? undefined) as boolean | undefined,
+    ...(quorum ? { quorum } : {}),
+    consistency: priceConsistencyMetadata('live-prices', timestamp),
+  } as ApiPrice;
+}
+
+/**
+ * Issue #1106 — the latest aggregated median per asset, as computed and
+ * persisted by the aggregator. Raw per-source rows are served only by
+ * `readRawSourcePrices`.
+ */
 export async function readAssetPrices(): Promise<ApiPrice[]> {
+  if (db && db.isInitialized()) {
+    try {
+      const rows = await db.getAllLatestAggregates();
+      return rows.map(toAggregateApiPrice);
+    } catch (err) {
+      logger.error('Failed to read aggregated prices from database, falling back to files', {
+        message: describeCause(err),
+      });
+    }
+  }
+
+  if (!fs.existsSync(AGGREGATED_FILE)) return [];
+  try {
+    const raw = fs.readFileSync(AGGREGATED_FILE, 'utf-8').trim();
+    const parsed = JSON.parse(isEncrypted(raw) ? decrypt(raw) : raw) as Record<string, Record<string, unknown>>;
+    return Object.values(parsed).map(toAggregateApiPrice);
+  } catch (err) {
+    logger.error('Unreadable aggregated price snapshot', {
+      reason: classifyFailure(err),
+      message: describeCause(err),
+      alert: 'history-file-integrity',
+    });
+    historyFileReadFailuresTotal.inc({ asset: 'aggregated', reason: classifyFailure(err) });
+    return [];
+  }
+}
+
+/** Raw per-source observations: the newest single source row per asset. */
+export async function readRawSourcePrices(): Promise<ApiPrice[]> {
   if (db && db.isInitialized()) {
     try {
       const prices = await db.getAllLatestPrices();
