@@ -141,6 +141,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     port: parsed.PORT,
     pollingIntervalMs: parsed.POLLING_INTERVAL_MS,
     stalenessThresholdMs: parsed.STALENESS_THRESHOLD_MS,
+    hardMaxAgeMs: parsed.PRICE_HARD_MAX_AGE_MS,
 
     soroban: {
       rpcUrl: parsed.SOROBAN_RPC_URL,

@@ -93,6 +93,22 @@ export const oracleProviderCadenceSeconds = new client.Gauge({
   registers: [register],
 });
 
+// #1094 — fetches and aggregate contributions are separate series; counting
+// both in one counter inflated contributing sources by 2x per poll round.
+export const oracleSourceFetchesTotal = new client.Counter({
+  name: 'oracle_source_fetches_total',
+  help: 'Source prices fetched per asset and source (one per source per poll round)',
+  labelNames: ['asset', 'source'],
+  registers: [register],
+});
+
+export const oracleAggregateContributionsTotal = new client.Counter({
+  name: 'oracle_aggregate_contributions_total',
+  help: 'Times a source contributed to an aggregate per asset and source (at most once per poll round)',
+  labelNames: ['asset', 'source'],
+  registers: [register],
+});
+
 export const oracleProviderFetchesTotal = new client.Counter({
   name: 'oracle_provider_fetches_total',
   help: 'Provider fetch outcomes by source and feed; available means a validated price was returned',
