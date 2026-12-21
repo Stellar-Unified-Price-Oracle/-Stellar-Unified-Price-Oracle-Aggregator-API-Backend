@@ -1,0 +1,46 @@
+{
+  "$comment": "Single source of truth for third-party egress. Edit this file, then run `node scripts/generate-egress-allowlist.mjs`. Generated: k8s/overlays/prod/networkpolicy-egress-patch.yaml, k8s/overlays/prod/networkpolicy-fqdn.yaml, k8s/istio/egress.yaml. Terraform (modules/egress-allowlist) reads this file directly.",
+  "schemaVersion": 1,
+  "endpoints": [
+    {
+      "name": "chainlink-cryptocompare",
+      "host": "min-api.cryptocompare.com",
+      "port": 443,
+      "workloads": ["aggregator"],
+      "configKey": "CHAINLINK_BASE_URL"
+    },
+    {
+      "name": "redstone",
+      "host": "api.redstone.finance",
+      "port": 443,
+      "workloads": ["aggregator"],
+      "configKey": "REDSTONE_BASE_URL"
+    },
+    {
+      "name": "band",
+      "host": "laozi1.bandchain.org",
+      "port": 443,
+      "workloads": ["aggregator"],
+      "configKey": "BAND_BASE_URL"
+    },
+    {
+      "name": "reflector",
+      "host": "api.reflector.xyz",
+      "port": 443,
+      "workloads": ["aggregator"],
+      "configKey": "REFLECTOR_BASE_URL",
+      "dnsException": {
+        "reason": "Configured REFLECTOR_BASE_URL default returns NXDOMAIN on public resolvers (2026-12-17). Kept so the allowlist mirrors what the aggregator is configured to call; the correct Reflector endpoint is tracked separately.",
+        "reviewBy": "2027-01-31"
+      }
+    },
+    {
+      "name": "soroban-rpc",
+      "host": "soroban-testnet.stellar.org",
+      "port": 443,
+      "workloads": ["aggregator", "api"],
+      "configKey": "SOROBAN_RPC_URL"
+    }
+  ],
+  "fixedCidrs": []
+}

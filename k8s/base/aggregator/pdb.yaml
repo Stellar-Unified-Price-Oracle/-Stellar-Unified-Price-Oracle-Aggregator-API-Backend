@@ -1,0 +1,17 @@
+# The publisher is a single leader per region guarded by a fencing epoch
+# (publisher.advanceFencingEpoch). maxUnavailable: 1 lets the leader's pod be
+# evicted so leadership moves during a drain, while never evicting more than
+# one replica at a time. minAvailable would block drains forever in overlays
+# that run a single aggregator replica.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: aggregator-pdb
+  labels:
+    app: aggregator
+spec:
+  maxUnavailable: 1
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      app: aggregator

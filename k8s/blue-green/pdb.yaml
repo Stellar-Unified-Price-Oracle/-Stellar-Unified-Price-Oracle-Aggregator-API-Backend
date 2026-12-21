@@ -1,0 +1,16 @@
+# One PDB spans both slots (selector app: stellar-oracle-api). The idle slot
+# is scaled to 0, so the budget always applies to whichever slot is live, and
+# during a cut-over it budgets blue and green together.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: stellar-oracle-api-pdb
+  namespace: stellar-oracle
+  labels:
+    app: stellar-oracle-api
+spec:
+  maxUnavailable: 1
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      app: stellar-oracle-api
