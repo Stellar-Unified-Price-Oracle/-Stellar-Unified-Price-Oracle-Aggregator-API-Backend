@@ -1,0 +1,17 @@
+# One PDB covers both api-stable and api-canary (selector app: api) so a drain
+# is budgeted against the whole serving pool, never one track at a time. Two
+# PDBs selecting the same pod would make every eviction of it fail.
+# maxUnavailable (not minAvailable) so single-replica overlays (dev, sandbox)
+# can still be drained.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: api-pdb
+  labels:
+    app: api
+spec:
+  maxUnavailable: 1
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      app: api

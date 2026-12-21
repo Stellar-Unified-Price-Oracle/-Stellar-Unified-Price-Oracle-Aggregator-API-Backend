@@ -32,14 +32,16 @@ import { DATA_DIR } from '../persistence/history';
  */
 
 export const COST_PER_1K_CALLS: Record<string, number> = {
-  chainlink: 0.0, // free public feeds
+  cryptocompare: 0.0,
+  chainlink: 0.0, // legacy alias (#1095)
   redstone: 0.0, // free public feeds
   band: 0.0, // free public feeds
   reflector: 0.0, // free public feeds
 };
 
 const DEFAULT_DAILY_BUDGET_CALLS: Record<string, number> = {
-  chainlink: 10000,
+  cryptocompare: 10000,
+  chainlink: 10000, // legacy alias (#1095)
   redstone: 10000,
   band: 10000,
   reflector: 10000,

@@ -67,7 +67,8 @@ Rules the gate enforces:
   (`CARGO_TEST_OUTCOME`) or executed locally with `--cargo`, so it can never
   be reported as passing without a real run;
 - tool versions are pinned by SHA-256 in `verification/tools.lock.json` and
-  installed by `node scripts/install-verification-tools.mjs`.
+  installed by `node scripts/install-verification-tools.mjs`; the provenance
+  of each pin is recorded in [toolchain-provenance.md](toolchain-provenance.md).
 
 In CI the report is uploaded as the `price-oracle-verification-report`
 artifact and posted as a pull request comment.

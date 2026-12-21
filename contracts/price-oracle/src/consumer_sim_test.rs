@@ -255,3 +255,39 @@ fn consumer_post_upgrade_version_and_reads() {
     upgraded.set_price(&asset, &123_i128);
     assert_eq!(upgraded.get_price(&asset), 123_i128);
 }
+// ── Issue #1085 — staleness pattern consumers should copy ───────────────────
+//
+// Prefer `get_price_no_older_than(caller, asset, max_age_secs)` over
+// `get_price` + a hand-rolled timestamp comparison: it returns
+// `Err(OracleError::StalePrice)` once the latest point is older than
+// `max_age_secs` (boundary age == max_age is fresh), and `Ok(None)` only
+// when no price exists at all. `num_sources` on the returned price is the
+// contributor count for that value (1 today), not the source-registry size.
+#[test]
+fn consumer_staleness_pattern_get_price_no_older_than() {
+    use soroban_sdk::testutils::Address as _;
+    use soroban_sdk::String;
+    let env = setup_env();
+    env.mock_all_auths();
+    let contract_id = env.register(PriceOracleContract, ());
+    let client = PriceOracleContractClient::new(&env, &contract_id);
+    let admin = Address::generate(&env);
+    let oracle = Address::generate(&env);
+    let consumer = Address::generate(&env);
+    client.initialize(&admin);
+    client.add_oracle_source(&admin, &oracle, &String::from_str(&env, "Chainlink"));
+    let asset = String::from_str(&env, "XLM");
+    client.submit_price(&oracle, &asset, &1_200_000i128, &7u32, &1_000u64);
+
+    let fresh = client
+        .get_price_no_older_than(&consumer, &asset, &STALENESS_THRESHOLD)
+        .expect("fresh price");
+    assert_eq!(fresh.num_sources, 1);
+
+    env.ledger().with_mut(|li| {
+        li.timestamp += STALENESS_THRESHOLD + 1;
+    });
+    assert!(client
+        .try_get_price_no_older_than(&consumer, &asset, &STALENESS_THRESHOLD)
+        .is_err());
+}

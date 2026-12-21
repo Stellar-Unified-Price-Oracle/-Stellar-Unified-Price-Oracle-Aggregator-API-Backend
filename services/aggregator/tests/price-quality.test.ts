@@ -84,7 +84,7 @@ describe('bounded freshness and evidence', () => {
     const bundle = aggregator.getEvidence('BTC')!;
     expect(bundle.result).toEqual(result);
     expect(bundle.quorum).toEqual({ available: 3, contributing: 2, minimum: 1, met: true });
-    expect(bundle.observations[0].normalizedPrice).toBe('1000000');
+    expect(bundle.observations[0].normalizedPrice).toBe('10000000000'); // #1086 canonical 8 dp
     expect(bundle.observations[2]).toMatchObject({ included: false, reasons: ['outside-freshness-policy'] });
     expect(JSON.stringify(bundle)).not.toContain('private');
     const { id, ...content } = bundle;
@@ -101,7 +101,7 @@ describe('bounded freshness and evidence', () => {
     aggregator.updateSourcePrice({ asset: 'BTC', source: 'chainlink', price: 100n, decimals: 0, timestamp: 100, observedAt: 100 });
     aggregator.updateSourcePrice({ asset: 'BTC', source: 'redstone', price: 100n, decimals: 0, timestamp: 100, observedAt: 100 });
     aggregator.updateSourcePrice({ asset: 'BTC', source: 'band', price: 1000n, decimals: 0, timestamp: 100, observedAt: 100 });
-    expect(aggregator.getLatestForAsset('BTC')!.price).toBe('100');
+    expect(aggregator.getLatestForAsset('BTC')!.price).toBe('10000000000'); // #1086: 100 at canonical 8 dp
     expect(aggregator.getEvidence('BTC')!.observations[2]).toMatchObject({ included: false, reasons: ['suspicious'] });
     vi.setSystemTime(125000);
     aggregator.updateSourcePrice({ asset: 'BTC', source: 'band', price: 1000n, decimals: 0, timestamp: 125, observedAt: 125 });

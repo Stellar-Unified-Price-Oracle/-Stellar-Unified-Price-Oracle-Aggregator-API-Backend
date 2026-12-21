@@ -18,6 +18,40 @@ import { correlationHeaders } from './correlation';
  * policy before issuing the next request, so a redirect (or a DNS change
  * between hops) cannot bypass the allowlist or reach private destinations.
  */
+/** Query/header names whose values must never reach logs, errors, or spans (#1096). */
+export const SENSITIVE_PARAM_NAMES = ['api_key', 'apikey', 'token', 'key', 'authorization', 'secret', 'password'];
+const SENSITIVE = new Set(SENSITIVE_PARAM_NAMES);
+export function redactSensitiveUrl(raw: string): string {
+  try {
+    const url = new URL(raw);
+    for (const name of [...url.searchParams.keys()]) {
+      if (SENSITIVE.has(name.toLowerCase())) url.searchParams.set(name, '[REDACTED]');
+    }
+    if (url.password) url.password = '[REDACTED]';
+    return url.toString();
+  } catch {
+    return raw.replace(/([?&](?:api_key|apikey|token|key|secret|password)=)[^&#]*/gi, '$1[REDACTED]');
+  }
+}
+export function redactSensitiveValue(value: unknown): unknown {
+  if (typeof value === 'string') return redactSensitiveUrl(value);
+  if (Array.isArray(value)) return value.map(redactSensitiveValue);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([k, v]) =>
+      [k, SENSITIVE.has(k.toLowerCase()) ? '[REDACTED]' : redactSensitiveValue(v)]));
+  }
+  return value;
+}
+/** Redacted one-line description of an outbound request for logs/spans. */
+export function describeRequestForLog(cfg: AxiosRequestConfig): Record<string, unknown> {
+  const params = cfg.params ? `?${new URLSearchParams(Object.entries(cfg.params as Record<string, unknown>).map(([k, v]) => [k, String(v)])).toString()}` : '';
+  return {
+    url: redactSensitiveUrl(`${cfg.baseURL ?? ''}${cfg.url ?? ''}${params}`),
+    params: redactSensitiveValue(cfg.params ?? {}),
+    headers: redactSensitiveValue(cfg.headers ?? {}),
+  };
+}
+
 function buildClient(): AxiosInstance {
   const { httpAgent, httpsAgent } = getSecureAgents();
 
@@ -47,7 +81,7 @@ function buildClient(): AxiosInstance {
     } catch (err) {
       if (err instanceof SsrfError) {
         logger.error('[SSRF] Blocked outbound oracle request', {
-          url: err.url,
+          url: redactSensitiveUrl(err.url),
           reason: err.reason,
           message: err.message,
         });
@@ -55,6 +89,13 @@ function buildClient(): AxiosInstance {
       throw err;
     }
     return requestConfig;
+  });
+
+  // Issue #1096: axios errors carry config.url/params; never log them raw.
+  instance.interceptors.response.use(undefined, (error) => {
+    const cfg = (error as { config?: AxiosRequestConfig })?.config;
+    if (cfg) logger.error('[http] outbound request failed', describeRequestForLog(cfg));
+    return Promise.reject(error);
   });
 
   return instance;
@@ -113,8 +154,8 @@ export async function followRedirects<T>(
       } catch (err) {
         if (err instanceof SsrfError) {
           logger.error('[SSRF] Blocked redirect hop', {
-            from: currentUrl,
-            to: err.url,
+            from: redactSensitiveUrl(currentUrl),
+            to: redactSensitiveUrl(err.url),
             reason: err.reason,
             message: err.message,
           });
@@ -124,8 +165,8 @@ export async function followRedirects<T>(
     }
 
     logger.warn('[SSRF] Following validated redirect hop', {
-      from: currentUrl,
-      to: nextUrl,
+      from: redactSensitiveUrl(currentUrl),
+      to: redactSensitiveUrl(nextUrl),
       status: response.status,
     });
 
