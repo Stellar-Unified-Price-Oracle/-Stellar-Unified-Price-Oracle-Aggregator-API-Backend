@@ -10,7 +10,7 @@ use crate::storage;
 use crate::types::{
     AssetPrice, FeedCatalogCommitment, MultiSigConfig, PriceDataPoint, SourceReputation,
 };
-use crate::utils::{append_history, apply_reputation_decay, calculate_usd_price, deviation_exceeds, update_reputation, vec_contains_address};
+use crate::utils::{append_history, apply_reputation_decay, calculate_usd_price, deviation_exceeds, update_reputation, validate_submission_timestamp, vec_contains_address};
 
 // Issue #375 — minimum delay between a queued WASM upgrade and its execution.
 const UPGRADE_TIMELOCK_SECS: u64 = 172_800; // 48 hours
