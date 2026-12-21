@@ -20,8 +20,10 @@ matter to recovery objectives.
 | _add on each drill_ | Chaos engineering (`chaos-engineering.yml`) | | | n/a | |
 | 2026-10-25 | Chaos engineering (`chaos-engineering.yml`) | failure | not measured | n/a | [run 40178881197](https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/actions/runs/40178881197) / #862 |
 | 2026-11-01 | Chaos engineering (`chaos-engineering.yml`) | failure | not measured | n/a | [run 41300387625](https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/actions/runs/41300387625) / #898, remediated by #862 |
-| 2026-11-22 | Chaos engineering (`chaos-engineering.yml`) | no evidence (workflow green) | not measured | n/a | [run 45021803612](https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/actions/runs/45021803612), cluster unreachable, 0 experiments |
-| 2026-11-23 | Load tests (`load-tests.yml`) | failure | not measured (k6 never ran) | n/a | [run 45151435600](https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/actions/runs/45151435600) / #1006, `Build API`: `api/` does not compile on `main` |
+| 2026-11-15 | Chaos engineering (`chaos-engineering.yml`) | failure | not measured | n/a | [run 43710704270](https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/actions/runs/43710704270) / #957, same root cause as #862, fixed by #983 |
+| 2026-11-16 | Load tests (`load-tests.yml`) | failure | not measured | n/a | [run 43833447136](https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/actions/runs/43833447136) / #961, same root cause as #861, fixed by #983 |
+| 2026-11-29 | Chaos engineering (`chaos-engineering.yml`) | success (validation only) | not measured, no cluster | n/a | [run 46265382188](https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/actions/runs/46265382188) / #1011 |
+| 2026-11-30 | Load tests (`load-tests.yml`) | failure | not measured | n/a | [run 46402682154](https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/actions/runs/46402682154) / #1013, API does not compile on `main`, reliability action required (rule 3) |
 
 ### 2026-10-25 backup/restore failure (#861)
 
@@ -174,29 +176,81 @@ matter to recovery objectives.
   #862 is the remediation, and chaos runs on `main` after it have passed
   manifest validation. Record the next scheduled run here.
 
-### 2026-11-22 chaos engineering run (run 45021803612)
+### 2026-11-15 chaos engineering failure (#957)
 
-- **Result:** all three jobs passed, and the outcome issue said `success`. This
-  is the first scheduled run since #862 to pass manifest validation, so that
-  remediation holds. The 2026-11-29, 2026-12-06 and 2026-12-13 scheduled runs
-  were also green, with the same caveat below.
-- **What did not happen:** the `chaos-report` artifact says
-  `Cluster reachable: false`. Every Chaos Mesh section is empty and there are
-  no database, cache, provider or network exercise records. No experiment ran,
-  so there is no RTO to record. This run does not show that recovery works.
-- **Why the issue said success:** `record-outcome` derived its status only from
-  job results. `generate-report.sh` exits 0 without a cluster by design (see
-  #862), so an empty report was filed as a successful drill.
-- **Remediation:** `generate-report` now reads `ci-report.json` and passes
-  `cluster_reachable`, the number of experiments with evidence, the worst RTO
-  and the SLO-failure count to `record-outcome`. The issue is now titled
-  `no-evidence` when the cluster is unreachable or no experiment reported. It
-  is titled `failure` when any exercise missed its SLO, and it reports the worst
-  RTO when there is evidence. The JSON evidence is now uploaded with the
-  Markdown report. `scripts/tests/chaos-outcome-workflow.test.mjs` guards this.
-- **Still open:** the scheduled job has no kubeconfig, so it will keep
-  reporting `no-evidence` until it is given staging cluster access. Record an
-  RTO here only from a run whose outcome is `success`.
+- **What failed:** `Validate manifests` stopped the run. `scripts/validate-k8s.sh`
+  rejected `api-stable` and `aggregator` in staging, prod-us-east-1 and
+  prod-eu-west-1 with "writable mounts missing /tmp, /app/data, /app/logs".
+  `generate-report` was skipped, so no experiment ran and no RTO was measured.
+- **Root cause:** identical to #862 and #898 (rule 3). The run checked out
+  commit `7771173`, before the base Deployments' `volumeMounts` were restored.
+- **Remediation:** the PR closing #862 (merged as #983 on 2026-11-19). Every
+  scheduled run on `main` since then (2026-11-22, 11-29, 12-06, 12-13) has
+  passed manifest validation.
+- **RTO/RPO:** not measured; RPO is n/a for this drill.
+
+### 2026-11-16 load tests failure (#961)
+
+- **What failed:** `load-test-full → Install dependencies`. `npm ci` exited with
+  `EUSAGE: Missing: @stellar-oracle/sdk-bindings@1.0.0 from lock file`, so the
+  API was never built and k6 never ran.
+- **Root cause:** the same out-of-sync `package-lock.json` as the backup/restore
+  failures #861 and #896 (rule 3). The run checked out commit `7771173`.
+- **Remediation:** `d34be95` added the workspace to the lockfile, merged as
+  #983 on 2026-11-19. `npm ci` has passed in every load-test run since; those
+  runs now stop at `Build API` instead (see #1013).
+- **Load-test outcome:** not measured. There is no p95/p99 latency, error rate
+  or throughput for this run. RTO/RPO do not apply to the load-test drill.
+
+### 2026-11-29 chaos engineering run (#1011)
+
+- **Result:** all three jobs passed on commit `3ef190e`. Manifest validation and
+  the weekly-schedule check passed, and `generate-report` wrote the report.
+- **RTO/RPO: not measured.** The `chaos-report` artifact states
+  `Cluster reachable: false`, all four Chaos Mesh kinds report 0 resources, and
+  every dependency-exercise table (database, cache, provider, network) is
+  empty. No fault was injected, so there is no RTO to record. RPO is n/a for
+  this drill.
+- **Why:** `chaos-engineering.yml` never configures cluster credentials, so a
+  scheduled run can only validate manifests. A green run is not evidence that
+  the SLOs (RTO <= 120 s, recovery <= 180 s) are met. The 2026-11-22, 12-06 and
+  12-13 runs are green for the same reason.
+- **Follow-up:** to measure RTO, install Chaos Mesh on staging
+  (`scripts/chaos/install-chaos-mesh.sh`), apply the experiments in
+  `k8s/chaos/`, then run `scripts/chaos/generate-report.sh` with a staging
+  `KUBECONFIG` and record the dependency-exercise figures here.
+
+### 2026-11-30 load tests failure (#1013)
+
+- **What failed:** `load-test-full → Build API`. `npm ci` and
+  `npm run build:packages` passed; `npm run build --workspace=api` failed with
+  type errors, so the API never started and k6 never ran.
+- **Root cause:** `main` does not compile. At `3ef190e`, `tsc` reports 208
+  errors in 31 files under `api/src`. The workflow is not at fault. `ci.yml`
+  has also failed on every `main` run since its last green run on 2026-09-25
+  (`660341d`), so the errors were merged unnoticed. They come from merged PRs
+  that reference code which never reached `main`:
+  1. **Definitions dropped during merges**: the PR branch had them, the merge
+     commit does not. Examples: `bootstrapApiKeyStore` and the `ApiKeyManager`
+     store fields (#658), `WsGuardCore` (#664), `setDsarStore` (#651) and
+     `createCatalogGovernanceRouter` (#819).
+  2. **Modules that never existed in any commit**: `governance/credential-policy`
+     and `security/credential-scopes` (#801), `governance/key-inventory` and
+     `@stellar-oracle/egress-policy` (#807), `services/sorobanEventDecoder` and
+     the contract-event exports of `@stellar-oracle/types` (#804), and
+     `consistency-objectives` (#801).
+  3. **Metrics that are imported but never registered** in
+     `observability/metrics.ts`: the `ws_client_*` (#650), `webhook_*` (#652),
+     governance-transparency (#817) and decentralization (#816) gauges.
+- **Reproduce:** `npm ci && npm run build:packages && npm run build --workspace=api`.
+- **Repeated root cause (rule 3):** `Build API` also failed the 2026-11-23,
+  12-07 and 12-14 scheduled runs (45151435600, 47802255626, 49335416096).
+  This needs a tracked reliability action labelled `postmortem-action`, so
+  that `weekly-review-actions.yml` picks it up: restore the API build, then
+  require the `ci.yml` api job as a status check on `main`.
+- **Load-test outcome:** not measured. There is no p95/p99 latency, error rate
+  or throughput. RTO/RPO do not apply to the load-test drill. Record the first
+  run after the build is restored.
 
 ## Rules
 
