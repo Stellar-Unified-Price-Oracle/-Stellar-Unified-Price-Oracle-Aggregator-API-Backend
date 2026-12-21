@@ -96,6 +96,15 @@ jobs:
       - name: Script tests — catalog signing, secret and workflow guards
         run: node --test scripts/tests/*.test.mjs
 
+      - name: Dashboard metrics — every panel queries an exported metric (#1063)
+        run: node scripts/check-dashboard-metrics.mjs
+
+      - name: Docker workspaces — runtime images carry every workspace dependency (#1064/#1065)
+        run: node scripts/check-docker-workspaces.mjs
+
+      - name: Generated bindings — feed-metadata v1+v2 drift check (#1066)
+        run: node scripts/generate-feed-metadata-bindings.mjs --check
+
       - name: Feed catalog — validate signed releases
         # Issue #670. Fails on an invalid catalog or a broken signature chain.
         run: node scripts/feed-catalog-release.mjs --check
@@ -503,3 +512,94 @@ jobs:
           WS_REQUIRE_ORIGIN: 'false'
           TEST_API_KEY: 'integration-ci-key'
         run: npm run test:integration
+
+  packages:
+    name: Workspace package tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+          cache-dependency-path: package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck every workspace package and service (#1064)
+        run: npm run typecheck:all
+
+      # Issue #1066: packages/ws-guard and packages/sdk-bindings tests were
+      # never run by any script or workflow.
+      - name: Workspace package tests (#1066)
+        run: npm run test:packages
+
+  container-smoke:
+    name: Container image smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Issues #1064/#1065: both runtime images must contain every runtime
+      # workspace package, run as a non-root user, contain only their own
+      # dependency closure, and serve /health.
+      - name: Build both images
+        run: |
+          docker build -f api/Dockerfile -t stellar-oracle-api:smoke .
+          docker build -f services/aggregator/Dockerfile -t stellar-oracle-aggregator:smoke .
+
+      - name: Runtime workspace packages are requireable and user is non-root
+        run: |
+          for image in stellar-oracle-api:smoke stellar-oracle-aggregator:smoke; do
+            echo "== $image"
+            docker run --rm --entrypoint node "$image" -e "require('@stellar-oracle/types'); require('@stellar-oracle/vault-client'); require('@stellar-oracle/ssrf-guard'); require('@stellar-oracle/ws-guard'); console.log('workspace packages ok')"
+            uid="$(docker run --rm --entrypoint id "$image" -u)"
+            echo "uid=$uid"
+            test "$uid" != "0"
+          done
+
+      - name: API image does not contain aggregator-only dependencies
+        run: |
+          docker run --rm --entrypoint sh stellar-oracle-api:smoke -c 'test ! -d node_modules/kafkajs && test ! -d node_modules/@stellar/stellar-sdk'
+          docker run --rm --entrypoint sh stellar-oracle-aggregator:smoke -c 'test ! -d node_modules/express && test ! -d node_modules/graphql'
+
+      - name: Both images start and serve /health
+        run: |
+          docker run -d --name agg-smoke -p 4001:4001 -p 4002:4002 \
+            -e PORT=4000 -e HISTORY_DIR=/app/data/history \
+            -e POLLING_INTERVAL_MS=1000 -e WATCHED_ASSETS=XLM,USDC \
+            -e SSRF_ALLOW_PRIVATE_IPS=true -e WS_REQUIRE_ORIGIN=false \
+            -e CHAINLINK_BASE_URL=http://127.0.0.1:4010 \
+            -e REDSTONE_BASE_URL=http://127.0.0.1:4010 \
+            -e BAND_BASE_URL=http://127.0.0.1:4010 \
+            -e REFLECTOR_BASE_URL=http://127.0.0.1:4010 \
+            -e SOROBAN_RPC_URL= -e CONTRACT_ID= \
+            stellar-oracle-aggregator:smoke
+          docker run -d --name api-smoke -p 3000:3000 -p 3001:3001 \
+            -e API_PORT=3000 -e WS_PORT=3001 -e PORT=3000 \
+            -e HISTORY_DIR=/app/data/history \
+            -e API_KEYS=smoke-key:10000:smoke:pro:viewer \
+            -e WS_REQUIRE_ORIGIN=false \
+            -e AGGREGATOR_URL=http://127.0.0.1:4002 \
+            stellar-oracle-api:smoke
+          for url in http://localhost:4002/health http://localhost:3000/api/v1/health/live; do
+            ok=""
+            for i in $(seq 1 30); do
+              if curl -sf "$url" > /dev/null; then ok=1; break; fi
+              sleep 2
+            done
+            if [ -z "$ok" ]; then
+              echo "FAIL $url did not become healthy"
+              docker logs agg-smoke || true
+              docker logs api-smoke || true
+              exit 1
+            fi
+            echo "ok $url"
+          done
+
+      - name: Clean up smoke containers
+        if: always()
+        run: docker rm -f agg-smoke api-smoke || true

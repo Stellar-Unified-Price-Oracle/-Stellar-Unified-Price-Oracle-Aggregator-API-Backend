@@ -24,6 +24,7 @@ import {
   contractBatchRoundFeesTotal,
   contractBatchRoundTransactions,
   contractSubmissionOutcome,
+  contractSubmissionLatencySeconds,
   contractOutcomeFailureRatio,
   contractOutcomeTotalWindow,
   contractOutcomeFailedWindow,
@@ -695,6 +696,10 @@ export class ContractPublisher {
 
       if (txStatus === 'SUCCESS') {
         contractSubmissionOutcome.inc({ function: fnName, asset, outcome: 'success' });
+        contractSubmissionLatencySeconds.observe(
+          { function: fnName, asset, outcome: 'success' },
+          (Date.now() - startMs) / 1000,
+        );
         recordOutcome(fnName, 'success');
 
         emitContractLog({
@@ -727,6 +732,10 @@ export class ContractPublisher {
         : null;
 
       contractSubmissionOutcome.inc({ function: fnName, asset, outcome });
+      contractSubmissionLatencySeconds.observe(
+        { function: fnName, asset, outcome },
+        (Date.now() - startMs) / 1000,
+      );
       recordOutcome(fnName, outcome === 'timeout' ? 'timeout' : 'failed');
 
       logger.error(`[Contract] Submission ${outcome} for ${asset}`, {
