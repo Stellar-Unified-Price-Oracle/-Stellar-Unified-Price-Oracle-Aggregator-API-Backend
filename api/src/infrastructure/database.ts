@@ -283,6 +283,42 @@ export class DatabaseClient {
     throw lastErr;
   }
 
+  async getHistoryAscending(
+    asset: string,
+    from: number | undefined,
+    to: number | undefined,
+    limit: number,
+    source?: string,
+  ): Promise<PriceHistory[]> {
+    if (!this.initialized) throw new Error('Database not initialized');
+    const params: unknown[] = [asset];
+    let query = 'SELECT * FROM price_history WHERE asset = $1';
+    if (from !== undefined) {
+      params.push(from);
+      query += ` AND timestamp >= $${params.length}`;
+    }
+    if (to !== undefined) {
+      params.push(to);
+      query += ` AND timestamp <= $${params.length}`;
+    }
+    if (source !== undefined) {
+      params.push(source);
+      query += ` AND source = $${params.length}`;
+    }
+    params.push(limit);
+    query += ` ORDER BY timestamp ASC, source ASC, id ASC LIMIT $${params.length}`;
+    const result = await this.readQuery(query, params);
+    return result.rows.map((row) => ({
+      id: row.id,
+      asset: row.asset,
+      price: row.price,
+      decimals: row.decimals,
+      source: row.source,
+      timestamp: Number(row.timestamp),
+      created_at: row.created_at,
+    }));
+  }
+
   async getHistoricalPrices(
     asset: string,
     from?: number,
