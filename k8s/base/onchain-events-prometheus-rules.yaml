@@ -10,10 +10,26 @@ spec:
     - name: stellar-oracle.onchain
       interval: 1m
       rules:
+        - alert: OnChainExporterAbsent
+          expr: absent(onchain_exporter_last_success_timestamp)
+          for: 10m
+          labels:
+            severity: critical
+            component: onchain-monitoring
+          annotations:
+            summary: On-chain event exporter is not reporting
+            description: >
+              No onchain_exporter_last_success_timestamp series has been scraped
+              for 10 minutes. Either the aggregator is down, CONTRACT_ID is unset,
+              ONCHAIN_EXPORTER_ENABLED=false, or the exporter has never completed
+              a getEvents poll. Every other on-chain alert is blind until this
+              clears.
+            runbook_url: https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/blob/main/docs/runbooks/contract-failures.md
+
         - alert: OnChainExporterStalled
           expr: |
-            (time() - onchain_exporter_last_success_timestamp > 300)
-            or (onchain_exporter_ledger_lag > 120)
+            (time() - max(onchain_exporter_last_success_timestamp) > 300)
+            or (max(onchain_exporter_ledger_lag) > 120)
           for: 5m
           labels:
             severity: critical
@@ -87,16 +103,17 @@ spec:
 
         - alert: OnChainVsAggregatorDivergence
           expr: |
-            (sum by (asset) (rate(price_publish_success_total[15m])) > 0)
-            and (sum by (asset) (rate(onchain_price_submissions_total[15m])) == 0)
+            (sum(rate(contract_submissions_total{status=~".*success"}[15m])) > 0)
+            and (sum(rate(onchain_price_submissions_total[15m])) == 0)
           for: 15m
           labels:
             severity: warning
             component: onchain-monitoring
           annotations:
-            summary: Aggregator publishing but no on-chain events for {{ $labels.asset }}
+            summary: Aggregator publishing but no on-chain submission events
             description: >
-              The aggregator reports successful publishes for {{ $labels.asset }}
-              but no matching on-chain submission events were observed. Suspect
-              dropped transactions, RPC failure, or a chain reorg.
+              The aggregator reports successful contract submissions but the
+              exporter observed no price_submitted or batch_entry_applied events
+              for 15m. Suspect dropped transactions, RPC failure, or the exporter
+              watching a different CONTRACT_ID.
             runbook_url: https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/blob/main/docs/runbooks/contract-failures.md

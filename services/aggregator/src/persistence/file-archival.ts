@@ -7,7 +7,8 @@ import path from 'path';
 import { config } from '../infrastructure/config';
 import { decrypt, encrypt, isEncrypted } from '../infrastructure/crypto';
 import { logger } from '../observability/logger';
-import { DATA_DIR, HISTORY_FILE, historyEncryptionEnabled, readHistoryFile, writeHistoryFile, type HistoricalPriceEntry } from './history';
+import { DATA_DIR, HISTORY_FILE, historyEncryptionEnabled, readHistoryFile, type HistoricalPriceEntry } from './history';
+import { historyWriter } from './history-writer';
 
 const SECONDS_PER_DAY = 86400;
 
@@ -89,32 +90,29 @@ export class FileArchivalService {
 
     for (const filePath of this.listAssetFiles()) {
       const asset = path.basename(filePath, '.json').replace('history-', '').toUpperCase();
-      let history: HistoryEntry[];
       try {
-        history = readHistoryFile(filePath);
+        await historyWriter.rewrite(asset, async (history) => {
+          const archived: HistoryEntry[] = [];
+          const active: HistoryEntry[] = [];
+
+          for (const entry of history) {
+            if (entry.timestamp < cutoffArchive) {
+              archived.push(entry);
+            } else {
+              active.push(entry);
+            }
+          }
+
+          if (archived.length === 0) return null;
+          const fileName = `history_${asset}_${cutoffArchive}_${Date.now()}.ndjson.gz`;
+          const archivePath = path.join(this.coldDir, fileName);
+          await this.writeNdjsonGz(archivePath, archived);
+          result.files.push(archivePath);
+          result.archivedCount += archived.length;
+          return active;
+        });
       } catch {
         continue;
-      }
-
-      const archived: HistoryEntry[] = [];
-      const active: HistoryEntry[] = [];
-
-      for (const entry of history) {
-        if (entry.timestamp < cutoffArchive) {
-          archived.push(entry);
-        } else {
-          active.push(entry);
-        }
-      }
-
-      if (archived.length > 0) {
-        const fileName = `history_${asset}_${cutoffArchive}_${Date.now()}.ndjson.gz`;
-        const archivePath = path.join(this.coldDir, fileName);
-        await this.writeNdjsonGz(archivePath, archived);
-        result.files.push(archivePath);
-        result.archivedCount += archived.length;
-
-        writeHistoryFile(filePath, active);
       }
     }
 
@@ -185,35 +183,26 @@ export class FileArchivalService {
     if (!assetMatch) return 0;
     const asset = assetMatch[1].toLowerCase();
 
-    const historyPath = HISTORY_FILE(asset);
-    let current: HistoryEntry[];
-    try {
-      current = readHistoryFile(historyPath);
-    } catch {
-      current = [];
-    }
-    const existing = new Set(
-      current.map((h) => `${h.timestamp}:${h.source}`),
-    );
-
     const archive = await this.readArchivePayload(filePath);
     let count = 0;
-    for (const line of archive.split('\n')) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      const entry = JSON.parse(trimmed) as HistoryEntry;
-      const key = `${entry.timestamp}:${entry.source}`;
-      if (!existing.has(key)) {
-        current.push(entry);
-        existing.add(key);
-        count++;
+    await historyWriter.rewrite(asset, (current) => {
+      const existing = new Set(current.map((h) => `${h.timestamp}:${h.source}`));
+      const next = current.slice();
+      for (const line of archive.split('\n')) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const entry = JSON.parse(trimmed) as HistoryEntry;
+        const key = `${entry.timestamp}:${entry.source}`;
+        if (!existing.has(key)) {
+          next.push(entry);
+          existing.add(key);
+          count++;
+        }
       }
-    }
-
-    if (count > 0) {
-      current.sort((a, b) => a.timestamp - b.timestamp);
-      writeHistoryFile(historyPath, current);
-    }
+      if (count === 0) return null;
+      next.sort((a, b) => a.timestamp - b.timestamp);
+      return next;
+    });
     return count;
   }
 

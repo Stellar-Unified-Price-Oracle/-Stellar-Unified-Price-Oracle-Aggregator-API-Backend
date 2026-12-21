@@ -52,6 +52,9 @@ pub(crate) fn submit_price(
 
     // Issue #568 - validate asset string length at the submission boundary.
     merkle::validate_string_len(asset)?;
+    // Issue #1084: reject new assets outside the registered feed catalog
+    // before any storage write grows AllAssets.
+    storage::ensure_asset_writable(env, asset)?;
 
     // Issue #1067 - reject backdated and far-future timestamps so a retry
     // queue re-sending an old observation cannot overwrite a fresher price.
@@ -169,6 +172,12 @@ pub(crate) fn apply_batch_entry(
 
     // Issue #568 - validate before hashing to prevent panic in permissionless path.
     merkle::validate_string_len(&entry.asset)?;
+    // Issue #1084: batch leaves get the same catalog gate as submit_price,
+    // and the leaf's source must actually be an authorized source.
+    if !storage::is_authorized_source(env, &entry.source) {
+        return Err(OracleError::UnauthorizedSource);
+    }
+    storage::ensure_asset_writable(env, &entry.asset)?;
 
     let root = storage::get_batch_root(env, batch_nonce).ok_or(OracleError::BatchRootNotFound)?;
     let batch_size = storage::get_batch_size(env, batch_nonce).ok_or(OracleError::BatchRootNotFound)?;

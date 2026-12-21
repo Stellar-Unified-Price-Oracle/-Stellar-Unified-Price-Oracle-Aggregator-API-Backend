@@ -234,13 +234,16 @@ pub fn set_latest_price(env: &Env, asset: &String, data_point: &PriceDataPoint) 
         .set(&DataKey::LatestPrice(asset.clone()), data_point);
 
     if is_new {
-        let mut assets: Vec<String> = env
-            .storage()
-            .instance()
-            .get(&DataKey::AllAssets)
-            .unwrap_or_else(|| Vec::new(env));
+        // Issue #1084: AllAssets lives in persistent storage, not instance
+        // storage. Instance storage is loaded on every invocation, so an
+        // ever-growing Vec there can brick even admin/recovery calls once it
+        // exceeds the ledger-entry size limit. Fall back to the legacy
+        // instance copy once, for deployments written before this change.
+        let mut assets = get_all_assets(env);
         assets.push_back(asset.clone());
-        env.storage().instance().set(&DataKey::AllAssets, &assets);
+        env.storage()
+            .persistent()
+            .set(&DataKey::AllAssets, &assets);
     }
 }
 
@@ -338,10 +341,82 @@ pub fn extend_instance_ttl(
 }
 
 pub fn get_all_assets(env: &Env) -> Vec<String> {
+    // Issue #1084: persistent first; legacy instance copy as migration fallback.
+    if let Some(assets) = env.storage().persistent().get(&DataKey::AllAssets) {
+        return assets;
+    }
     env.storage()
         .instance()
         .get(&DataKey::AllAssets)
         .unwrap_or_else(|| Vec::new(env))
+}
+
+// ── Issue #1084 — registered-feed catalog ────────────────────────────────────
+//
+// The on-chain feed catalog was previously only a hash commitment
+// (FeedCatalogCommitment): nothing on the write path consulted it, so any
+// authorized source could mint unlimited new assets. Registration is now a
+// per-feed flag; enforcement is an explicit admin toggle so an existing
+// deployment can register its live feeds first and only then turn the gate
+// on, instead of every feed breaking at upgrade time. A hard cap on the
+// asset list applies regardless, so the list cannot grow without bound even
+// before enforcement is enabled.
+
+/// Hard ceiling on distinct assets, enforced even with the registry gate off.
+pub const MAX_ASSETS: u32 = 512;
+
+pub fn set_feed_registered(env: &Env, asset: &String, active: bool) {
+    env.storage()
+        .persistent()
+        .set(&DataKey::RegisteredFeed(asset.clone()), &active);
+}
+
+pub fn is_feed_registered(env: &Env, asset: &String) -> bool {
+    env.storage()
+        .persistent()
+        .get(&DataKey::RegisteredFeed(asset.clone()))
+        .unwrap_or(false)
+}
+
+pub fn set_feed_registry_enforced(env: &Env, enforced: bool) {
+    env.storage()
+        .instance()
+        .set(&DataKey::FeedRegistryEnforced, &enforced);
+}
+
+pub fn is_feed_registry_enforced(env: &Env) -> bool {
+    env.storage()
+        .instance()
+        .get(&DataKey::FeedRegistryEnforced)
+        .unwrap_or(false)
+}
+
+/// Gate every price write through the feed catalog (#1084).
+///
+/// Assets that already have a price are grandfathered: they are already in
+/// `AllAssets`, so allowing their updates cannot grow storage, and turning
+/// enforcement on must not freeze live feeds that predate registration.
+/// A *new* asset is rejected with `UnregisteredAsset` when enforcement is on
+/// and it is not registered/active, and always rejected once `MAX_ASSETS`
+/// distinct assets exist. Rejection happens before any storage write, so
+/// repeated unregistered writes cannot grow instance (or persistent) state.
+pub fn ensure_asset_writable(env: &Env, asset: &String) -> Result<(), OracleError> {
+    if get_latest_price(env, asset).is_some() {
+        return Ok(());
+    }
+    if is_feed_registry_enforced(env) && !is_feed_registered(env, asset) {
+        return Err(OracleError::UnregisteredAsset);
+    }
+    if get_all_assets(env).len() >= MAX_ASSETS {
+        return Err(OracleError::UnregisteredAsset);
+    }
+    Ok(())
+}
+
+/// Policy version reported in snapshots/evidence: the committed feed-catalog
+/// version, or 1 before any catalog has been committed.
+pub fn get_policy_version(env: &Env) -> u32 {
+    get_feed_catalog_commitment(env).map(|c| c.version).unwrap_or(1)
 }
 
 // ── Trusted assets ────────────────────────────────────────────────────────────

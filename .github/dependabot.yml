@@ -16,6 +16,19 @@ updates:
     assignees: []
     labels:
       - dependencies
+  # Node base images: majors move only through .nvmrc, onto LTS lines (even
+  # majors). Dependabot still proposes patch/minor image updates.
+  - package-ecosystem: docker
+    directories:
+      - /api
+      - /services/aggregator
+    schedule:
+      interval: weekly
+    labels:
+      - dependencies
+    ignore:
+      - dependency-name: node
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     schedule:

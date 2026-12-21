@@ -19,3 +19,6 @@ specs/states/
 specs/*_TTrace_*.tla
 /states/
 
+
+# Issue-generation drafts and scratch
+.issue-drafts/

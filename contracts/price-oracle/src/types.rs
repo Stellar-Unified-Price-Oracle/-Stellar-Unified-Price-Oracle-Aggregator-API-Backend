@@ -19,6 +19,8 @@ pub struct AssetPrice {
     pub price_usd: Option<i128>,
     pub timestamp: u64,
     pub source: Address,
+    /// Issue #1085: number of sources that contributed to *this* value
+    /// (1 for a single-source submission), not the registry size.
     pub num_sources: u32,
     pub is_trusted: bool,
 }
@@ -343,4 +345,11 @@ pub enum DataKey {
     // Issue #731 — selective pause of individual feeds and write paths
     FeedPaused(String),
     WritePathPaused(Symbol),
+    // Issue #725 — feed catalog commitment (referenced by storage.rs)
+    FeedCatalogCommitment,
+    // Issue #1084 — per-feed registration flag (active = true). One key per
+    // feed, so registering a feed never grows a single instance-storage Vec.
+    RegisteredFeed(String),
+    // Issue #1084 — when true, writes for unregistered/inactive feeds reject.
+    FeedRegistryEnforced,
 }
