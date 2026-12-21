@@ -76,6 +76,14 @@ const invalidPayloadAlerter = new AlertManager({
 
 export type SourceFailureKind = 'transport-error' | 'invalid-payload' | 'no-price';
 
+export interface FetchOptions {
+  /** Per-fetch timeout; a fraction of the round deadline in the poll loop (#1097). */
+  timeoutMs?: number;
+  maxAttempts?: number;
+  retryDelayMs?: number;
+  concurrency?: number;
+}
+
 export interface SourceFetchOutcome {
   price: NormalizedPrice | null;
   failureKind?: SourceFailureKind;
@@ -183,9 +191,11 @@ export abstract class BaseSource {
   }
 
   /**
-   * Fetch with the full retry/health/circuit-breaker path, reporting *why* a
-   * fetch produced no price: `transport-error`, `invalid-payload`, or
-   * `no-price` (issue #584).
+   * Fetch with retries, recording health/circuit-breaker outcome ONCE per
+   * logical fetch after retries finish (issue #1098). Previously every
+   * attempt incremented consecutiveFailures and tripped the source-wide
+   * breaker, so one fetch failing all 3 attempts marked the source
+   * unhealthy and blocked every other asset.
    */
   async fetchWithOutcome(asset: string, attempt = 1, signal?: AbortSignal): Promise<SourceFetchOutcome> {
     throwIfAborted(signal);
@@ -194,33 +204,36 @@ export abstract class BaseSource {
     // spread), so it is a loudly alerted state, not a silent skip.
     if (isBudgetBlocked(this.name)) {
       oracleSourceBudgetBlockedTotal.inc({ source: sanitizeSourceLabel(this.name) });
-      logger.error(
-        `[${this.name}] Daily API budget exhausted — skipping fetch for ${asset} until UTC rollover`,
-      );
+      logger.error(`[${this.name}] Daily API budget exhausted — skipping fetch for ${asset} until UTC rollover`);
       return this.failedOutcome('transport-error', providerFailure('budget-exhausted'));
     }
-
-    if (!sourceCircuitBreaker.isAllowed(this.name)) {
+    // Source-level breaker (transport failures) and (source, asset) breaker
+    // (asset-level failures) are checked independently (#1098). Mocked
+    // breakers in older tests may only implement isAllowed(source).
+    const breaker = sourceCircuitBreaker as typeof sourceCircuitBreaker & {
+      isAllowedFor?: (s: string, a?: string) => boolean;
+      recordFailureFor?: (s: string, a: string, scope: 'asset' | 'source') => void;
+      recordSuccessFor?: (s: string, a?: string) => void;
+    };
+    const allowed = breaker.isAllowedFor
+      ? breaker.isAllowedFor(this.name, asset)
+      : sourceCircuitBreaker.isAllowed(this.name);
+    if (!allowed) {
       logger.warn(`[${this.name}] Circuit breaker OPEN — skipping fetch for ${asset}`);
       return this.failedOutcome('transport-error', providerFailure('circuit-open'));
     }
-
-    // Issue #684 — reject incompatible feed assignments before any network
-    // call: if this provider does not carry the asset, skip it as `no-price`
-    // instead of fetching and discarding the quote.
     if (!capabilityRegistry.supportsAsset(this.name, asset)) {
       logger.debug(`[${this.name}] Asset ${asset} not in supported capability set — skipping fetch`);
       return this.failedOutcome('no-price', providerFailure('no-price'));
     }
 
-    const maxAttempts = 3;
-    const baseDelay = 1000;
-
+    const maxAttempts = options.maxAttempts ?? 3;
+    const baseDelay = options.retryDelayMs ?? 1000;
     const safeAsset = sanitizeAssetLabel(asset);
     const safeSource = sanitizeSourceLabel(this.name);
-
-    // #64: track request latency per source
     const timer = oracleSourceLatency.startTimer({ source: safeSource, asset: safeAsset });
+    // Logical-fetch accounting: requests and failures share one basis (#1098).
+    this.health.totalRequests++;
 
     // #65: record API call and update cost metrics
     oracleApiCallsTotal.inc({ source: safeSource });
@@ -289,8 +302,6 @@ export abstract class BaseSource {
       oracleSourceRequestsTotal.inc({ source: safeSource, status: 'error' });
 
       this.health.totalFailures++;
-      oracleProviderFetchesTotal.inc({ source: safeSource, asset: safeAsset, outcome: 'error' });
-      this.health.lastFailure = Math.floor(Date.now() / 1000);
       this.health.consecutiveFailures++;
 
       if (this.health.consecutiveFailures >= 3) {
@@ -307,10 +318,8 @@ export abstract class BaseSource {
         await sleep(delay, signal);
         return this.fetchWithOutcome(asset, attempt + 1, signal);
       }
-
-      logger.error(`[${this.name}] Failed to fetch ${asset} after ${attempt} attempt(s)`, err);
-      return this.failedOutcome('transport-error', failure);
     }
+    return this.failedOutcome('transport-error', providerFailure('unknown'));
   }
 
   async fetchAll(assets: string[], signal?: AbortSignal): Promise<NormalizedPrice[]> {
@@ -337,4 +346,19 @@ export abstract class BaseSource {
     this.health.uptimeWindow = this.uptimeWindow.describe();
     return this.health.uptimePercent;
   }
+}
+
+/**
+ * Poll every source concurrently (issue #1097): round latency is bounded by
+ * the slowest source (with its per-fetch timeout), not the sum over
+ * sources x assets x retries. Results keep source order.
+ */
+export async function fetchSourcesConcurrently(
+  sources: BaseSource[],
+  assets: string[],
+  options: FetchOptions = {},
+): Promise<Array<{ source: BaseSource; prices: NormalizedPrice[] }>> {
+  return Promise.all(
+    sources.map(async (source) => ({ source, prices: await source.fetchAll(assets, options) })),
+  );
 }

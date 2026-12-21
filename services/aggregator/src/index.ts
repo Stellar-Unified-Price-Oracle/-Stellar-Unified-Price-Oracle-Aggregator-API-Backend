@@ -2,7 +2,7 @@ import { config, redactedConfigView } from './infrastructure/config';
 import { brownoutPolicy } from './infrastructure/brownout';
 import { tryCatchAsync } from './infrastructure/result';
 import { logger } from './observability/logger';
-import { ChainlinkSource, RedstoneSource, BandSource, ReflectorSource } from './oracle-sources';
+import { CryptoCompareSource, RedstoneSource, BandSource, ReflectorSource } from './oracle-sources';
 import { PriceAggregator } from './price-aggregation/aggregator';
 import { anomalyDetector } from './price-aggregation/anomaly-detector';
 import { driftDetector } from './price-aggregation/drift-detector';
@@ -37,7 +37,7 @@ import {
   brownoutShedTotal,
 } from './observability/metrics';
 import { DatabaseClient } from './persistence/database';
-import { BaseSource } from './oracle-sources/base';
+import { BaseSource, fetchSourcesConcurrently } from './oracle-sources/base';
 import {
   assessProviderConcentration,
   parseShadowSources,
@@ -313,7 +313,7 @@ async function poll(signal?: AbortSignal): Promise<AggregatedPrice[]> {
   regionReplicator.mergeLocalPrices(aggregated);
   pipelineStageLatencyMs.observe({ stage: 'replication', status: 'ok' }, performance.now() - replicationStarted);
   if (replicationPublisher) void replicationPublisher.publish();
-  const allSourceNames = ['chainlink', 'redstone', 'band', 'reflector'];
+  const allSourceNames = ['cryptocompare', 'redstone', 'band', 'reflector'];
   for (const ap of aggregated) {
     throwIfAborted(signal);
     // Publish PriceAggregatedEvent
@@ -563,9 +563,9 @@ async function main(): Promise<void> {
 
   // Enforce Prometheus cardinality budget for configured sources and assets (#553)
   // Issue #736 — scope the budget to this cell's feeds only.
-  enforceStartupCardinalityBudget(['chainlink', 'redstone', 'band', 'reflector'], cellTopology.assets);
+  enforceStartupCardinalityBudget(['cryptocompare', 'redstone', 'band', 'reflector'], cellTopology.assets);
   setAllowedAssets(cellTopology.assets);
-  setAllowedSources(['chainlink', 'redstone', 'band', 'reflector']);
+  setAllowedSources(['cryptocompare', 'redstone', 'band', 'reflector']);
 
   for (const asset of cellTopology.assets) {
     anomalyDetector.applyRuntimeConfig(asset);
@@ -631,7 +631,7 @@ async function main(): Promise<void> {
   // Issue #736 — route each source through this cell's dependency endpoints so
   // a dependency outage is confined to the cell that depends on it.
   const persistentSources = {
-    chainlink: new ChainlinkSource({ endpoint: cellTopology.dependencies.chainlink }),
+    cryptocompare: new CryptoCompareSource({ endpoint: cellTopology.dependencies.cryptocompare ?? cellTopology.dependencies.chainlink }),
     redstone: new RedstoneSource({ endpoint: cellTopology.dependencies.redstone }),
     band: new BandSource({ endpoint: cellTopology.dependencies.band }),
     reflector: new ReflectorSource({ endpoint: cellTopology.dependencies.reflector }),
@@ -664,7 +664,7 @@ async function main(): Promise<void> {
   const healthServer = new HealthServer(config.port + 2, () => ({
     evidence: (asset: string) => aggregator.getEvidence(asset),
     sourceHealth: {
-      chainlink: persistentSources.chainlink.health,
+      cryptocompare: persistentSources.cryptocompare.health,
       redstone: persistentSources.redstone.health,
       band: persistentSources.band.health,
       reflector: persistentSources.reflector.health,

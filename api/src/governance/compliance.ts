@@ -553,7 +553,7 @@ function generateReportContent(framework: string): Record<string, unknown> {
     case 'mica':
       return {
         ...base,
-        oracleSources: ['Chainlink', 'Redstone', 'Band Protocol', 'Reflector'],
+        oracleSources: ['CryptoCompare', 'Redstone', 'Band Protocol', 'Reflector'],
         priceDeviationAlerts: auditEntries.filter(e => e.eventType === 'error.http' && e.details?.statusCode === 429).length,
       };
     default:
@@ -826,7 +826,7 @@ router.get('/compliance/reports/:framework', (req: Request, res: Response) => {
     mica: {
       framework: 'MiCA',
       oracleTransparency: {
-        sources: ['Chainlink', 'Redstone', 'Band Protocol', 'Reflector'],
+        sources: ['CryptoCompare', 'Redstone', 'Band Protocol', 'Reflector'],
         methodology: 'median aggregation of normalized source prices',
         historicalAccuracyRecords: '/api/v1/history/:asset',
       },

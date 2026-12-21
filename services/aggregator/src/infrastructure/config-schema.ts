@@ -232,6 +232,9 @@ const envShape = {
     SURGE_ALERT_THRESHOLD_PERCENT: floatVar(0.8, 0, 1),
     SURGE_DEGRADE_ON_LIMIT: boolVar(true),
 
+    CRYPTOCOMPARE_BASE_URL: urlVar('https://min-api.cryptocompare.com/data'),
+    CRYPTOCOMPARE_API_KEY: z.string().default(''),
+    // Legacy aliases (#1095), still honoured when the new names are unset.
     CHAINLINK_BASE_URL: urlVar('https://min-api.cryptocompare.com/data'),
     CHAINLINK_API_KEY: z.string().default(''),
     REDSTONE_BASE_URL: urlVar('https://api.redstone.finance'),
