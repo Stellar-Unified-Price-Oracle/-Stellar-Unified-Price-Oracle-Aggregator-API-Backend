@@ -1,210 +1,103 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { BaseSource } from '../src/oracle-sources/base';
-import { NormalizedPrice } from '../src/infrastructure/types';
-import BigNumber from 'bignumber.js';
-
-vi.mock('../src/price-aggregation/source-circuit-breaker', () => ({
-  sourceCircuitBreaker: {
-    isAllowed: vi.fn(() => true),
-    recordSuccess: vi.fn(),
-    recordFailure: vi.fn(),
-  },
-}));
-
-vi.mock('../src/observability/metrics', () => ({
-  oracleSourceLatency: {
-    startTimer: vi.fn(() => vi.fn(() => 0)),
-  },
-  oracleSourceRequestsTotal: {
-    inc: vi.fn(),
-  },
-  oracleSourceSlaBreaches: {
-    inc: vi.fn(),
-  },
-  oracleApiCallsTotal: {
-    inc: vi.fn(),
-  },
-  oracleApiCostTotal: {
-    inc: vi.fn(),
-  },
-  oracleApiBudgetUtilization: {
-    set: vi.fn(),
-  },
-}));
-
+import { describe, it, expect, vi } from 'vitest';
+vi.mock('../src/price-aggregation/source-circuit-breaker', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/price-aggregation/source-circuit-breaker')>();
+  return { ...actual, sourceCircuitBreaker: new actual.SourceCircuitBreaker({ failureThreshold: 3, cooldownMs: 30000, halfOpenSuccesses: 2 }) };
+});
+vi.mock('../src/observability/metrics', () => {
+  const counter = () => ({ inc: vi.fn(), set: vi.fn() });
+  return {
+    oracleSourceLatency: { startTimer: vi.fn(() => vi.fn(() => 0)) },
+    oracleSourceRequestsTotal: counter(), oracleSourceSlaBreaches: counter(),
+    oracleSourceBudgetBlockedTotal: counter(), oracleSourceInvalidPayloadsTotal: counter(),
+    oracleProviderFailuresTotal: counter(), oracleProviderFetchesTotal: counter(),
+    oracleApiCallsTotal: counter(), oracleApiCostTotal: counter(), oracleApiBudgetUtilization: counter(),
+  };
+});
 vi.mock('../src/infrastructure/cost-model', () => ({
-  estimateCostUsd: vi.fn(() => 0),
-  recordCall: vi.fn(),
-  getBudgetUtilization: vi.fn(() => 0),
+  estimateCostUsd: vi.fn(() => 0), recordCall: vi.fn(),
+  getBudgetStatus: vi.fn(() => ({ state: 'ok', utilization: 0 })), BUDGET_WARN_RATIO: 0.8,
 }));
-
-vi.mock('../src/domain-events', () => ({
-  eventBus: {
-    publish: vi.fn(),
-  },
-}));
+vi.mock('../src/domain-events', () => ({ eventBus: { publish: vi.fn() } }));
+vi.mock('../src/observability/alert-manager', () => ({ default: class { checkInvalidPayload = vi.fn(); } }));
+vi.mock('../src/infrastructure/http-client', () => ({ httpClient: { get: vi.fn() } }));
+vi.mock('../src/infrastructure/config', () => ({ config: { sources: {
+  cryptocompare: { baseUrl: 'https://min-api.cryptocompare.com/data', apiKey: 'test-key-123' },
+  chainlink: { baseUrl: 'https://min-api.cryptocompare.com/data', apiKey: 'test-key-123' },
+  redstone: { baseUrl: 'http://127.0.0.1:4010' }, band: { baseUrl: 'http://127.0.0.1:4010' }, reflector: { baseUrl: 'http://127.0.0.1:4010' },
+} } }));
+vi.mock('../src/persistence/provider-evidence-archive', () => ({ providerEvidenceArchive: { record: vi.fn() } }));
+import { BaseSource, fetchSourcesConcurrently } from '../src/oracle-sources/base';
+import { CryptoCompareSource } from '../src/oracle-sources/cryptocompare';
+import { httpClient } from '../src/infrastructure/http-client';
+import { sourceCircuitBreaker } from '../src/price-aggregation/source-circuit-breaker';
+import type { NormalizedPrice } from '../src/infrastructure/types';
 
 class MockSource extends BaseSource {
-  name = 'mock-source' as const;
-  private fetchDelay: number;
-  private shouldFail: boolean;
-
-  constructor(fetchDelay: number = 100, shouldFail: boolean = false) {
-    super();
-    this.fetchDelay = fetchDelay;
-    this.shouldFail = shouldFail;
-  }
-
+  name = 'cryptocompare' as const;
+  capabilities = { source: 'cryptocompare' as const, supportedAssets: ['XLM','BTC','ETH','USDC','USDT'], updateCadenceMs: 1000, maxConcurrentFetches: 5,
+    precision: { decimals: 8, minDecimals: 0, maxDecimals: 18 },
+    historicalAvailability: { earliestUnixSeconds: null, retentionDays: 7, snapshots: false } };
+  constructor(private delayMs = 200, private failAssets = new Set<string>()) { super(); }
   async fetchPrice(asset: string): Promise<NormalizedPrice | null> {
-    await new Promise((r) => setTimeout(r, this.fetchDelay));
-
-    if (this.shouldFail) {
-      throw new Error(`Failed to fetch ${asset}`);
-    }
-
+    await new Promise((r) => setTimeout(r, this.delayMs));
+    if (this.failAssets.has(asset)) throw Object.assign(new Error('unavailable'), { response: { status: 503 } });
     return this.normalize(asset, '100', 8, null);
   }
 }
 
-describe('Issue #521: Concurrent source polling', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
-  it('should fetch multiple assets sequentially (current behavior)', async () => {
-    const source = new MockSource(50);
-    const assets = ['XLM', 'BTC', 'ETH'];
-
+describe('Issue #521/#1097: concurrent source polling', () => {
+  it('fetches assets concurrently, not sequentially', async () => {
+    const sources = Array.from({ length: 4 }, () => new MockSource(200));
     const start = Date.now();
-    const results = await source.fetchAll(assets);
-    const duration = Date.now() - start;
-
-    expect(results.length).toBe(3);
-    expect(results.every((r) => r !== null)).toBe(true);
-    expect(duration).toBeGreaterThanOrEqual(150);
+    const out = await fetchSourcesConcurrently(sources, ['XLM','BTC','ETH','USDC','USDT']);
+    expect(Date.now() - start).toBeLessThan(2000);
+    expect(out.every(({ prices }) => prices.length === 5)).toBe(true);
   });
-
-  it('should not delay remaining assets when one fails', async () => {
-    const source = new MockSource(50, false);
-    const assets = ['XLM', 'BTC', 'ETH'];
-
+  it('one hanging provider does not delay others (per-fetch timeout)', async () => {
+    const hanging = new MockSource(5000);
+    const fast = new MockSource(10);
     const start = Date.now();
-    const results = await source.fetchAll(assets);
-    const duration = Date.now() - start;
-
-    expect(results.length).toBe(3);
-    expect(duration).toBeLessThan(500);
+    const out = await fetchSourcesConcurrently([hanging, fast], ['XLM'], { timeoutMs: 100, maxAttempts: 1 });
+    expect(Date.now() - start).toBeLessThan(1000);
+    expect(out[1].prices).toHaveLength(1);
+    expect(out[0].prices).toHaveLength(0);
   });
+});
 
-  it('should handle partial failures and continue with next asset', async () => {
-    const source = new MockSource(50);
-
-    const failingPrice = vi.spyOn(source, 'fetchPrice').mockRejectedValueOnce(new Error('Network error'));
-
-    const results = await source.fetchAll(['XLM', 'BTC']);
-
-    expect(results.length).toBe(1);
-    expect(results[0]?.asset).toBe('BTC');
+describe('#1098 logical-fetch failure accounting', () => {
+  it('consecutiveFailures increases by 1 per failed logical fetch; other assets not blocked', async () => {
+    const source = new MockSource(1, new Set(['XLM']));
+    // 404 is asset-level and non-retryable category-wise via classify (no-price);
+    // use retryable 503 for the retry-count assertion on a second source.
+    await source.fetchWithOutcome('XLM', { retryDelayMs: 1 });
+    expect(source.health.consecutiveFailures).toBe(1);
+    expect(source.health.totalRequests).toBe(1);
+    expect(source.health.totalFailures).toBe(1);
+    const ok = await source.fetchWithOutcome('BTC');
+    expect(ok.price).not.toBeNull();
   });
-
-  it('should respect per-asset fetch delay without compounding', async () => {
-    const source = new MockSource(100);
-    const assets = ['XLM', 'BTC', 'ETH', 'USDC'];
-
-    const start = Date.now();
-    await source.fetchAll(assets);
-    const duration = Date.now() - start;
-
-    expect(duration).toBeGreaterThanOrEqual(400);
-    expect(duration).toBeLessThan(600);
-  });
-
-  it('should measure individual fetch times independently', async () => {
-    const source = new MockSource(50);
-    const assets = ['XLM', 'BTC', 'ETH'];
-
-    const fetchTimes: number[] = [];
-    const originalFetchPrice = source.fetchPrice.bind(source);
-
-    vi.spyOn(source, 'fetchPrice').mockImplementation(async (asset: string) => {
-      const start = Date.now();
-      const result = await originalFetchPrice(asset);
-      fetchTimes.push(Date.now() - start);
-      return result;
-    });
-
-    const start = Date.now();
-    const results = await source.fetchAll(assets);
-    const totalDuration = Date.now() - start;
-
-    expect(results.length).toBe(3);
-    expect(totalDuration).toBeGreaterThanOrEqual(150);
-  });
-
-  it('should continue polling all assets even if earlier ones are slow', async () => {
-    class VariableDelaySource extends BaseSource {
-      name = 'variable-delay' as const;
-      private delayMap: Map<string, number>;
-
-      constructor(delayMap: Map<string, number>) {
-        super();
-        this.delayMap = delayMap;
-      }
-
+  it('one asset failing all retries does not open breaker for other assets', async () => {
+    class Flaky extends MockSource {
       async fetchPrice(asset: string): Promise<NormalizedPrice | null> {
-        const delay = this.delayMap.get(asset) || 100;
-        await new Promise((r) => setTimeout(r, delay));
+        if (asset === 'XLM') throw Object.assign(new Error('bad gateway'), { response: { status: 404 } });
         return this.normalize(asset, '100', 8, null);
       }
     }
-
-    const delayMap = new Map([
-      ['XLM', 200],
-      ['BTC', 50],
-      ['ETH', 50],
-    ]);
-
-    const source = new VariableDelaySource(delayMap);
-    const start = Date.now();
-    const results = await source.fetchAll(['XLM', 'BTC', 'ETH']);
-    const duration = Date.now() - start;
-
-    expect(results.length).toBe(3);
-    expect(duration).toBeGreaterThanOrEqual(300);
+    const source = new Flaky(1);
+    for (let i = 0; i < 3; i++) await source.fetchWithOutcome('XLM', { retryDelayMs: 1 });
+    expect(sourceCircuitBreaker.isAllowedFor('cryptocompare', 'BTC')).toBe(true);
+    expect((await source.fetchWithOutcome('BTC')).price).not.toBeNull();
   });
+});
 
-  it('should track results in order regardless of completion order', async () => {
-    const source = new MockSource(50);
-    const assets = ['XLM', 'BTC', 'ETH'];
-
-    const results = await source.fetchAll(assets);
-
-    expect(results[0]?.asset).toBe('XLM');
-    expect(results[1]?.asset).toBe('BTC');
-    expect(results[2]?.asset).toBe('ETH');
-  });
-
-  it('should handle empty asset list', async () => {
-    const source = new MockSource(50);
-
-    const results = await source.fetchAll([]);
-
-    expect(results.length).toBe(0);
-  });
-
-  it('should report accurate health metrics across sequential fetches', async () => {
-    const source = new MockSource(50);
-    const assets = ['XLM', 'BTC'];
-
-    expect(source.health.totalRequests).toBe(0);
-
-    await source.fetchAll(assets);
-
-    expect(source.health.totalRequests).toBe(2);
-    expect(source.health.totalFailures).toBe(0);
+describe('#1095/#1096 CryptoCompare identity and credential handling', () => {
+  it('emits cryptocompare source and sends key in Authorization header, not URL', async () => {
+    vi.mocked(httpClient.get).mockResolvedValue({ status: 200, data: { USD: { PRICE: '0.12' } } } as never);
+    const price = await new CryptoCompareSource().fetchPrice('XLM');
+    expect(price?.source).toBe('cryptocompare');
+    const [url, options] = vi.mocked(httpClient.get).mock.calls.at(-1)!;
+    expect(url).not.toContain('test-key-123');
+    expect(options?.params).toEqual({ fsym: 'XLM', tsym: 'USD' });
+    expect(options?.headers).toEqual({ Authorization: 'Apikey test-key-123' });
   });
 });

@@ -10,7 +10,7 @@ use crate::storage;
 use crate::types::{
     AssetPrice, FeedCatalogCommitment, MultiSigConfig, PriceDataPoint, SourceReputation,
 };
-use crate::utils::{append_history, apply_reputation_decay, calculate_usd_price, deviation_exceeds, update_reputation, vec_contains_address};
+use crate::utils::{append_history, apply_reputation_decay, calculate_usd_price, deviation_exceeds, update_reputation, validate_submission_timestamp, vec_contains_address};
 
 // Issue #375 — minimum delay between a queued WASM upgrade and its execution.
 const UPGRADE_TIMELOCK_SECS: u64 = 172_800; // 48 hours
@@ -352,15 +352,21 @@ impl ProxyContract {
             return Err(OracleError::UnauthorizedSource);
         }
 
-        // Issue #69: deviation guard
-        if let Some(threshold_bps) = storage::get_deviation_threshold(&env) {
-            if let Some(prev) = storage::get_latest_price(&env, &asset) {
-                if deviation_exceeds(price, prev.price, threshold_bps) {
-                    return Err(OracleError::PriceDeviationTooLarge);
-                }
-            }
+        // Issue #1076 — zero/negative prices are rejected on every write
+        // path, including this proxy path (which previously validated
+        // neither price nor decimals).
+        if price <= 0 {
+            return Err(OracleError::InvalidPrice);
         }
+        // Issue #1078 — catalog decimals apply here too.
+        crate::contract::submission::validate_feed_decimals(&env, &asset, decimals)?;
 
+        // Issue #69/#1077: deviation guard with per-feed threshold,
+        // stale-reference rule and one-shot governed rebase.
+        crate::contract::submission::check_deviation_guard(&env, &source, &asset, price)?;
+
+        // Issue #1084: same registered-feed gate as the main contract.
+        storage::ensure_asset_writable(&env, &asset)?;
         // Issue #70: update reputation before overwriting latest price
         update_reputation(&env, &source, price, &asset, timestamp);
 
@@ -387,12 +393,22 @@ impl ProxyContract {
         Ok(data_point)
     }
 
-    pub fn get_price(env: Env, asset: String) -> Option<AssetPrice> {
-        let data_point = storage::get_latest_price(&env, &asset)?;
-        let num_sources = storage::get_source_count(&env);
+    // Issue #1083: proxy reads enforce the same fee/whitelist policy.
+    pub fn get_price(
+        env: Env,
+        caller: Address,
+        asset: String,
+    ) -> Result<Option<AssetPrice>, OracleError> {
+        crate::contract::queries::enforce_read_policy(&env, &caller)?;
+        let data_point = match storage::get_latest_price(&env, &asset) {
+            Some(dp) => dp,
+            None => return Ok(None),
+        };
+        // Issue #1085: contributors to this value, not the registry size.
+        let num_sources = 1;
         let is_trusted = storage::is_trusted_asset(&env, &asset);
 
-        Some(AssetPrice {
+        Ok(Some(AssetPrice {
             asset: data_point.asset.clone(),
             price: data_point.price,
             decimals: data_point.decimals,
@@ -406,14 +422,20 @@ impl ProxyContract {
             source: data_point.source,
             num_sources,
             is_trusted,
-        })
+        }))
     }
 
     pub fn get_assets(env: Env) -> Vec<String> {
         storage::get_all_assets(&env)
     }
 
-    pub fn get_price_history(env: Env, asset: String, limit: u32) -> Vec<PriceDataPoint> {
+    pub fn get_price_history(
+        env: Env,
+        caller: Address,
+        asset: String,
+        limit: u32,
+    ) -> Result<Vec<PriceDataPoint>, OracleError> {
+        crate::contract::queries::enforce_read_policy(&env, &caller)?;
         let all_history = storage::get_price_history(&env, &asset);
         let len = all_history.len();
         let start = if len > limit { len - limit } else { 0 };
@@ -423,7 +445,7 @@ impl ProxyContract {
                 result.push_back(dp);
             }
         }
-        result
+        Ok(result)
     }
 
     pub fn add_oracle_source(
@@ -530,5 +552,51 @@ impl ProxyContract {
         storage::get_feed_catalog_commitment(&env)
             .map(|c| c.version)
             .unwrap_or(0)
+    }
+
+    // ── Issue #1083/#1084 — read-gate and feed-registry configuration ──────
+    // Without these the proxy's gate could never be configured on the proxy
+    // instance itself (fee would be stuck at the open default).
+
+    pub fn set_query_fee(env: Env, admin: Address, fee: i128) -> Result<(), OracleError> {
+        admin.require_auth();
+        storage::verify_admin(&env, &admin)?;
+        storage::set_query_fee(&env, &fee);
+        Ok(())
+    }
+
+    pub fn set_whitelist(
+        env: Env,
+        admin: Address,
+        addr: Address,
+        status: bool,
+    ) -> Result<(), OracleError> {
+        admin.require_auth();
+        storage::verify_admin(&env, &admin)?;
+        storage::set_whitelist(&env, &addr, status);
+        Ok(())
+    }
+
+    pub fn register_feed(
+        env: Env,
+        admin: Address,
+        asset: String,
+        active: bool,
+    ) -> Result<(), OracleError> {
+        admin.require_auth();
+        storage::verify_admin(&env, &admin)?;
+        storage::set_feed_registered(&env, &asset, active);
+        Ok(())
+    }
+
+    pub fn set_feed_registry_enforced(
+        env: Env,
+        admin: Address,
+        enforced: bool,
+    ) -> Result<(), OracleError> {
+        admin.require_auth();
+        storage::verify_admin(&env, &admin)?;
+        storage::set_feed_registry_enforced(&env, enforced);
+        Ok(())
     }
 }

@@ -112,8 +112,7 @@ export function resetSandboxData(now = Math.floor(Date.now() / 1000)): void {
   }
 }
 
-/** Read and parse a history file, transparently decrypting if encrypted at rest. */
-function readHistoryFile(filePath: string): unknown[] {
+function readSnapshot(filePath: string): unknown[] {
   const raw = fs.readFileSync(filePath, 'utf-8');
   if (!raw.trim()) return [];
   const contents = isEncrypted(raw) ? decrypt(raw) : raw;
@@ -122,6 +121,39 @@ function readHistoryFile(filePath: string): unknown[] {
     throw new SyntaxError('history file does not contain a JSON array');
   }
   return parsed;
+}
+
+/**
+ * The aggregator appends each round to `history-<asset>.jsonl` and folds it
+ * into the `.json` snapshot periodically (issue #524). Only complete lines
+ * count: a final line without its newline is an append still in progress.
+ */
+function readJournal(snapshotPath: string): Record<string, unknown>[] {
+  const journalPath = `${snapshotPath.replace(/\.json$/, '')}.jsonl`;
+  if (!fs.existsSync(journalPath)) return [];
+  const raw = fs.readFileSync(journalPath, 'utf-8');
+  const complete = raw.slice(0, raw.lastIndexOf('\n') + 1);
+  const entries: Record<string, unknown>[] = [];
+  for (const line of complete.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const parsed = JSON.parse(isEncrypted(trimmed) ? decrypt(trimmed) : trimmed) as unknown;
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      throw new SyntaxError('history journal line is not a price entry');
+    }
+    entries.push(parsed as Record<string, unknown>);
+  }
+  return entries;
+}
+
+/** Read the snapshot plus its journal, transparently decrypting if encrypted at rest. */
+function readHistoryFile(filePath: string): unknown[] {
+  const snapshot = readSnapshot(filePath);
+  const journal = readJournal(filePath);
+  if (journal.length === 0) return snapshot;
+  const key = (e: Record<string, unknown>) => `${e.source}|${e.timestamp}|${e.price}`;
+  const seen = new Set((snapshot as Record<string, unknown>[]).map(key));
+  return [...snapshot, ...journal.filter((e) => !seen.has(key(e)))];
 }
 
 export function setDatabase(database: DatabaseClient | null): void {
@@ -165,7 +197,7 @@ export async function readAssetPrices(): Promise<ApiPrice[]> {
   const dir = DATA_DIR;
   if (!fs.existsSync(dir)) return [];
 
-  const files = fs.readdirSync(dir).filter((f) => f.startsWith('history-'));
+  const files = fs.readdirSync(dir).filter((f) => f.startsWith('history-') && f.endsWith('.json'));
   const assets = new Map<string, ApiPrice>();
 
   for (const file of files) {

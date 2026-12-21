@@ -336,7 +336,7 @@ router.get('/sources', async (req: Request, res: Response) => {
   cacheMissTotal.inc();
 
   const allSources = [
-    { name: 'Chainlink', active: true, type: 'off-chain', website: 'https://chain.link' },
+    { name: 'CryptoCompare', code: 'cryptocompare', aliases: ['chainlink'], active: true, type: 'off-chain', website: 'https://www.cryptocompare.com' },
     { name: 'Redstone', active: true, type: 'off-chain', website: 'https://redstone.finance' },
     { name: 'Band Protocol', active: true, type: 'off-chain', website: 'https://bandprotocol.com' },
     { name: 'Reflector', active: true, type: 'off-chain', website: 'https://reflector.xyz' },

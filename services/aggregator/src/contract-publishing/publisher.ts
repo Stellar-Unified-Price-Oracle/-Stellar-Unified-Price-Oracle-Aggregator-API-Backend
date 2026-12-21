@@ -33,6 +33,7 @@ import { AggregatedPrice } from '../infrastructure/types';
 import { CanaryRollbackGuard, shouldRouteToCanary } from './canary';
 import { SubmissionRetryQueue } from './retry-queue';
 import { MerkleTree, BatchPriceEntry } from '../infrastructure/merkle';
+import { throwIfAborted } from '../infrastructure/abort';
 import { FencingEpochStore, FencingEpochState } from './fencing-epoch';
 
 interface ContractCallLog {
@@ -1182,7 +1183,9 @@ export class ContractPublisher {
     }
   }
 
-  async publishAggregated(prices: AggregatedPrice[]): Promise<void> {
+  async publishAggregated(prices: AggregatedPrice[], options: { signal?: AbortSignal } = {}): Promise<void> {
+    const { signal } = options;
+    throwIfAborted(signal);
     if (!this.publishingEnabled) {
       logger.debug('[Publisher] Skipping contract write: publication is suspended');
       return;
@@ -1234,6 +1237,7 @@ export class ContractPublisher {
     for (const price of prices) {
       await this.readPriceSnapshot(price.asset);
     }
+    throwIfAborted(signal);
 
     // Issue #577 — attempt the Merkle batch path first.
     // One submit_batch transaction commits the root; N apply_batch_entry
@@ -1243,7 +1247,8 @@ export class ContractPublisher {
     // Issue #741 — under minimal brownout the batch path is shed entirely and
     // the cheaper per-asset path is used to reduce transaction count.
     if (this.brownout.isAllowed('batch_publication')) {
-      const batchSucceeded = await this.publishViaBatch(prices);
+      const batchSucceeded = await this.publishViaBatch(prices, signal);
+      throwIfAborted(signal);
       if (batchSucceeded) {
         return;
       }
@@ -1254,6 +1259,7 @@ export class ContractPublisher {
     // Fallback: per-asset submit_price (original behaviour).
     logger.warn('[Publisher] Batch path failed or unavailable, falling back to per-asset submission');
     for (const price of prices) {
+      throwIfAborted(signal);
       // Issues #737, #738 — skip feeds owned by another region or mid-transfer.
       const authority = this.checkFeedAuthority(price.asset);
       if (!authority.allowed) {
@@ -1322,7 +1328,7 @@ export class ContractPublisher {
   // by the contract because the root has been pruned. The publisher
   // completes all applies in the same round, so this is not a concern in
   // practice, but the caller must be aware of it for partial-failure cases.
-  private async publishViaBatch(prices: AggregatedPrice[]): Promise<boolean> {
+  private async publishViaBatch(prices: AggregatedPrice[], signal?: AbortSignal): Promise<boolean> {
     if (prices.length === 0) return true;
 
     // Issues #737, #738 — filter out feeds this region is not authorized to
@@ -1355,6 +1361,8 @@ export class ContractPublisher {
 
       const batch = MerkleTree.build(entries);
 
+      if (signal?.aborted) return true;
+
       // Step 3: submit_batch.
       const commitHash = await this.submitBatchRoot(
         nonce,
@@ -1372,6 +1380,7 @@ export class ContractPublisher {
       let applyFees = 0;
       let applyCount = 0;
       for (let i = 0; i < entries.length; i++) {
+        if (signal?.aborted) break;
         const proof = batch.proofs[i];
         const fee = await this.applyBatchEntry(nonce, entries[i], proof);
         if (fee !== null) {

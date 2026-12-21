@@ -7,7 +7,19 @@
 
 // ── Oracle source identifiers ────────────────────────────────────────────────
 
-export type OracleSourceName = 'chainlink' | 'redstone' | 'band' | 'reflector';
+/**
+ * Canonical source identifiers. The CryptoCompare min-api adapter was
+ * historically mislabelled `chainlink` (issue #1095); `chainlink` remains
+ * only as a legacy alias for stored data/config, never as a name emitted
+ * for new prices, metrics, API responses, or provenance.
+ */
+export type OracleSourceName = 'cryptocompare' | 'redstone' | 'band' | 'reflector' | 'chainlink';
+export type CanonicalOracleSourceName = Exclude<OracleSourceName, 'chainlink'>;
+export const SOURCE_ALIASES: Record<string, CanonicalOracleSourceName> = { chainlink: 'cryptocompare' };
+export function canonicalizeSourceName(source: string): string {
+  const key = source.trim().toLowerCase();
+  return SOURCE_ALIASES[key] ?? key;
+}
 
 export * from './feed-metadata';
 
@@ -97,6 +109,13 @@ export interface AggregatedPrice {
 
 // ── Source health ─────────────────────────────────────────────────────────────
 
+export interface SourceUptimeWindow {
+  size: number;
+  durationMs: number;
+  samples: number;
+  failures: number;
+}
+
 export interface SourceHealthStatus {
   healthy: boolean;
   lastSuccess: number | null;
@@ -105,6 +124,7 @@ export interface SourceHealthStatus {
   totalRequests: number;
   totalFailures: number;
   uptimePercent: number;
+  uptimeWindow?: SourceUptimeWindow;
 }
 
 // ── Contract / Soroban configuration ──────────────────────────────────────────

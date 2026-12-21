@@ -94,6 +94,20 @@ spec:
           configMap:
             name: blackbox-exporter-modules
 ---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: blackbox-exporter-pdb
+  labels:
+    app: blackbox-exporter
+    component: synthetic-monitoring
+spec:
+  maxUnavailable: 1
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      app: blackbox-exporter
+---
 apiVersion: v1
 kind: Service
 metadata:

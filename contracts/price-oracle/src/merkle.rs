@@ -20,7 +20,7 @@
 //   using the 0x01 node tag based on index parity. The proof is valid iff
 //   the recomputed root matches the stored batch root.
 
-use soroban_sdk::{Bytes, Env, String};
+use soroban_sdk::{Address, Bytes, Env, String};
 
 use crate::errors::OracleError;
 use crate::types::BatchPriceEntry;
@@ -39,7 +39,16 @@ pub const LEAF_DOMAIN_TAG: u8 = 0x00;
 /// Domain separation tag for internal node hashes.
 pub const NODE_DOMAIN_TAG: u8 = 0x01;
 
-fn string_to_bytes(env: &Env, s: &String) -> Bytes {
+/// Issue #568 — reject strings too long for the fixed leaf-encoding buffer
+/// instead of panicking in the permissionless apply path.
+pub fn validate_string_len(s: &String) -> Result<(), OracleError> {
+    if s.len() as usize > MAX_STRING_LEN {
+        return Err(OracleError::AssetNameTooLong);
+    }
+    Ok(())
+}
+
+fn string_to_bytes(env: &Env, s: &String) -> Result<Bytes, OracleError> {
     let len = s.len() as usize;
     if len > MAX_STRING_LEN {
         return Err(OracleError::AssetNameTooLong);
@@ -64,7 +73,20 @@ fn string_to_bytes(env: &Env, s: &String) -> Bytes {
 /// A 0x00 domain tag prefix distinguishes leaf hashes from internal node hashes (Issue #566).
 /// A 0x00 separator after the asset string prevents length-extension attacks
 /// where two different (asset, rest) pairs could produce the same byte sequence.
-pub fn hash_leaf(env: &Env, entry: &BatchPriceEntry) -> Bytes {
+pub fn hash_leaf(env: &Env, entry: &BatchPriceEntry) -> Result<Bytes, OracleError> {
+    // A leaf hashed without an explicit committer binds to its own source,
+    // which is exactly the committer `apply_batch_entry` requires (#1075).
+    hash_leaf_for_committer(env, entry, &entry.source)
+}
+
+/// Issue #1075 — leaf hash with the batch committer in the leaf domain, so a
+/// proof committed under one source's root cannot be replayed under another
+/// source's root even if the leaf fields are otherwise identical.
+pub fn hash_leaf_for_committer(
+    env: &Env,
+    entry: &BatchPriceEntry,
+    committer: &Address,
+) -> Result<Bytes, OracleError> {
     let mut buf = Bytes::new(env);
 
     // Leaf domain separation tag (Issue #566)
@@ -81,6 +103,10 @@ pub fn hash_leaf(env: &Env, entry: &BatchPriceEntry) -> Bytes {
     let ts_bytes = entry.timestamp.to_be_bytes();
     buf.append(&Bytes::from_array(env, &ts_bytes));
     buf.append(&string_to_bytes(env, &entry.source.to_string())?);
+    // Committer domain separation (Issue #1075), separator-delimited like
+    // the asset field so field boundaries stay unambiguous.
+    buf.push_back(0x00);
+    buf.append(&string_to_bytes(env, &committer.to_string())?);
     Ok(env.crypto().sha256(&buf).into())
 }
 
@@ -115,13 +141,27 @@ pub fn verify_proof(
     siblings: &soroban_sdk::Vec<Bytes>,
     root: &Bytes,
 ) -> Result<bool, OracleError> {
+    verify_proof_for_committer(env, entry, &entry.source, leaf_index, batch_size, siblings, root)
+}
+
+/// Issue #1075 — verify inclusion under a root committed by `committer`.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_proof_for_committer(
+    env: &Env,
+    entry: &BatchPriceEntry,
+    committer: &Address,
+    leaf_index: u32,
+    batch_size: u32,
+    siblings: &soroban_sdk::Vec<Bytes>,
+    root: &Bytes,
+) -> Result<bool, OracleError> {
     if siblings.len() as usize > MAX_PROOF_SIBLINGS {
         return Ok(false);
     }
     if leaf_index >= batch_size {
         return Err(OracleError::BatchIndexOutOfRange);
     }
-    let mut current = hash_leaf(env, entry)?;
+    let mut current = hash_leaf_for_committer(env, entry, committer)?;
     let mut index = leaf_index;
     let mut level_size = batch_size;
     let mut sibling_cursor = 0u32;
