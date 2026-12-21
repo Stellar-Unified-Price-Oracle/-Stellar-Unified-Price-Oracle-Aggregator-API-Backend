@@ -16,9 +16,11 @@ workflow file is not listed here, is listed twice, or is missing
   verify or deploy what already landed. Red runs page the owner but do not block
   an unrelated PR.
 - **Scheduled drill** — quarterly/weekly exercise of a recovery or rotation path.
-  Advisory, not a required check. Every scheduled drill opens a durable
-  `drill-outcome` issue and uploads a report artifact; a failure also opens (or
-  updates) the issue so it cannot silently accumulate as a red run.
+  Advisory, not a required check. Every scheduled drill uploads a report
+  artifact and records its outcome with `.github/actions/record-drill-outcome`:
+  a failure comments on the single open `drill-outcome` issue for that drill (or
+  opens it), so it cannot silently accumulate as a red run; a success closes
+  that issue and appends a row to `docs/operations/DRILL_LOG.md`.
 - **Reporting** — automation that collects evidence, files follow-ups, or
   publishes artifacts. Advisory; failures are routed to the owning team.
 
@@ -62,10 +64,14 @@ workflow file is not listed here, is listed twice, or is missing
 - Every workflow declares `concurrency` keyed on `${{ github.ref }}` (or the
   resource it deploys). `cancel-in-progress` is true only for pull-request runs,
   so scheduled and manual drills queue instead of cancelling each other.
-- Scheduled drills upload a report artifact (90 days) and open a
-  `drill-outcome` issue with status, run URL, and the achieved RTO/TTR values.
-  The issue is the durable outcome record; see
-  [`docs/operations/DRILL_LOG.md`](./operations/DRILL_LOG.md).
+- Scheduled drills upload a report artifact (90 days) and keep **at most one**
+  open `drill-outcome` issue per drill type, titled `[drill] <drill>: failing`.
+  Later failing runs comment on it with the run link and outcome; extra open
+  issues for the same drill are closed as duplicates. The next successful run
+  closes it. Successful runs never open an issue; they append a row to
+  [`docs/operations/DRILL_LOG.md`](./operations/DRILL_LOG.md) (pushed by
+  `github-actions[bot]`; if branch protection rejects the push the row is
+  printed as a run warning). Logic: `scripts/drill-outcome.mjs`.
 - A red blocking gate is owned by the table owner and must be fixed or the PR
   is not merged. A red post-merge/reporting job opens a follow-up in the owning
   team's queue; it is not ignored because "the other workflow covers it".
@@ -74,8 +80,10 @@ workflow file is not listed here, is listed twice, or is missing
 
 1. Add the file with a `name` and `concurrency` block.
 2. Add one row to the inventory with a classification and owner.
-3. For a scheduled drill, add the outcome-issue step
-   (`actions/github-script` with the `drill-outcome` label).
+3. For a scheduled drill, check out the repo and add
+   `uses: ./.github/actions/record-drill-outcome` with the drill key (register
+   it in `DRILLS` in `scripts/drill-outcome.mjs`), and give that job
+   `contents: write` and `issues: write`.
 4. Run `npm run check:workflows`.
 
 Rollout: merge the inventory and check first; existing workflows are already

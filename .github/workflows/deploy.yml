@@ -48,7 +48,7 @@ jobs:
       api-digest: ${{ steps.build-api.outputs.digest }}
       aggregator-digest: ${{ steps.build-aggregator.outputs.digest }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Compute short SHA
         id: sha
@@ -81,18 +81,18 @@ jobs:
           fi
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Build and push API image
         id: build-api
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: api/Dockerfile
@@ -107,7 +107,7 @@ jobs:
 
       - name: Build and push Aggregator image
         id: build-aggregator
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: services/aggregator/Dockerfile
@@ -130,14 +130,14 @@ jobs:
         run: cosign sign --yes "${{ steps.tags.outputs.aggregator-base }}@${{ steps.build-aggregator.outputs.digest }}"
 
       - name: Generate SLSA provenance — API image
-        uses: actions/attest-build-provenance@v1
+        uses: actions/attest-build-provenance@v3
         with:
           subject-name: ${{ steps.tags.outputs.api-base }}
           subject-digest: ${{ steps.build-api.outputs.digest }}
           push-to-registry: true
 
       - name: Generate SLSA provenance — Aggregator image
-        uses: actions/attest-build-provenance@v1
+        uses: actions/attest-build-provenance@v3
         with:
           subject-name: ${{ steps.tags.outputs.aggregator-base }}
           subject-digest: ${{ steps.build-aggregator.outputs.digest }}
@@ -168,7 +168,7 @@ jobs:
       # cosign pulls the image to inspect its signatures, and the GHCR
       # package is not public, so the job has to authenticate first.
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -198,7 +198,7 @@ jobs:
     runs-on: ubuntu-latest
     environment: dev
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Check KUBECONFIG_DEV is configured
         id: guard
@@ -241,7 +241,7 @@ jobs:
       group: deploy-production
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Check KUBECONFIG_PROD is configured
         id: guard

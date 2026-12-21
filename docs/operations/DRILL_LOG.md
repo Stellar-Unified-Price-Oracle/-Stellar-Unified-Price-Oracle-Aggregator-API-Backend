@@ -1,9 +1,11 @@
 # Drill Outcome Log
 
-Issue: #627. Scheduled drills record durable outcomes as `drill-outcome` GitHub
-issues (status, run URL, achieved RTO/TTR) and keep the full report artifact for
-90 days. This page is the human index and the place to record the values that
-matter to recovery objectives.
+Issue: #627. Scheduled drills keep the full report artifact for 90 days. A
+**failing** drill is tracked by one open `drill-outcome` issue per drill type
+(`[drill] <drill>: failing`); each later failing run comments on it, and the
+next passing run closes it. A **passing** drill opens no issue: the workflow
+appends a row to the table below. This page is the human index and the place to
+record the values that matter to recovery objectives.
 
 | Date | Drill | Result | RTO / TTR achieved | RPO achieved | Run / issue |
 |---|---|---|---|---|---|

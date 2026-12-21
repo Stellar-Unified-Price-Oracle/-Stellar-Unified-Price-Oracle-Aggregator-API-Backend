@@ -54,7 +54,7 @@ A Soroban-based price oracle aggregator that pulls from **Chainlink**, **Redston
 - [`docs/fee-schedule.md`](docs/fee-schedule.md) — billing model, tiered access, and fee collection path
 - [`docs/audit-log-retention.md`](docs/audit-log-retention.md) — audit retention policy and tamper-evident verification steps
 - [`DEPLOY.md`](DEPLOY.md) — step-by-step deploy guide (local, Docker, Soroban contract)
-- [`INTEGRATION_TESTS.md`](INTEGRATION_TESTS.md) — integration test setup and execution
+- [`docs/INTEGRATION_TESTS.md`](docs/INTEGRATION_TESTS.md) — integration test setup and execution
 - [`api/docs/API.md`](api/docs/API.md) — full REST + WebSocket API reference: auth, rate limiting, error codes, request/response examples
 - [`api/docs/`](api/docs) — other API-specific docs: migrations, tracing, security, deprecation policy, TimescaleDB
 - [`docs/adr/`](docs/adr) — Architecture Decision Records

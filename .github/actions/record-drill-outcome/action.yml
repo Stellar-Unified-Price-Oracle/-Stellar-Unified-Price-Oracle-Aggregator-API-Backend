@@ -1,0 +1,78 @@
+name: Record drill outcome
+description: >
+  Keeps one open drill-outcome issue per drill type. A failure comments on it
+  (or opens it) and closes duplicates; a success closes it and appends a row to
+  docs/operations/DRILL_LOG.md instead of opening an issue. Needs the
+  repository checked out, plus issues:write and contents:write.
+inputs:
+  drill:
+    description: Drill key from DRILLS in scripts/drill-outcome.mjs (also the "[drill] <key>" issue title prefix)
+    required: true
+  status:
+    description: success or failure
+    required: true
+  details:
+    description: Extra markdown lines for the issue comment
+    required: false
+    default: ''
+  rto:
+    description: Achieved RTO / TTR for the DRILL_LOG row
+    required: false
+    default: ''
+  rpo:
+    description: Achieved RPO for the DRILL_LOG row
+    required: false
+    default: ''
+outputs:
+  issue-number:
+    description: The open failure issue, empty when the drill passed
+    value: ${{ steps.issue.outputs.issue-number }}
+runs:
+  using: composite
+  steps:
+    - id: issue
+      uses: actions/github-script@v8
+      env:
+        DRILL: ${{ inputs.drill }}
+        DRILL_STATUS: ${{ inputs.status }}
+        DRILL_DETAILS: ${{ inputs.details }}
+      with:
+        script: |
+          const { recordDrillOutcome } = await import(`${process.env.GITHUB_WORKSPACE}/scripts/drill-outcome.mjs`);
+          await recordDrillOutcome({
+            github,
+            context,
+            core,
+            drill: process.env.DRILL,
+            status: process.env.DRILL_STATUS,
+            details: (process.env.DRILL_DETAILS || '').split('\n').filter((line) => line.trim() !== ''),
+          });
+
+    - name: Append success to DRILL_LOG.md
+      if: inputs.status == 'success'
+      shell: bash
+      env:
+        DRILL: ${{ inputs.drill }}
+        RTO: ${{ inputs.rto }}
+        RPO: ${{ inputs.rpo }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        BRANCH: ${{ github.ref_name }}
+      run: |
+        node "$GITHUB_WORKSPACE/scripts/drill-outcome.mjs" append-log \
+          --drill "$DRILL" --status success --run-url "$RUN_URL" --rto "$RTO" --rpo "$RPO"
+        cd "$GITHUB_WORKSPACE"
+        if git diff --quiet -- docs/operations/DRILL_LOG.md; then
+          echo "DRILL_LOG.md already records this run"
+          exit 0
+        fi
+        git config user.name "github-actions[bot]"
+        git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+        git add docs/operations/DRILL_LOG.md
+        git commit -m "docs(drills): record passing $DRILL drill [skip ci]"
+        for attempt in 1 2 3; do
+          if git pull --rebase --autostash -q origin "$BRANCH" && git push -q origin "HEAD:$BRANCH"; then
+            exit 0
+          fi
+          sleep $((attempt * 5))
+        done
+        echo "::warning::Could not push the DRILL_LOG.md row (branch protection or a race). Row: $(git log -1 -p --format= -- docs/operations/DRILL_LOG.md | grep '^+|')"

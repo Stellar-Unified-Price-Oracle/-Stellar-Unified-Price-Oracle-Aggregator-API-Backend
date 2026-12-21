@@ -39,10 +39,10 @@ jobs:
     name: Validate chaos manifests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Set up kubectl
-        uses: azure/setup-kubectl@v4
+        uses: azure/setup-kubectl@v5
         with:
           version: v1.29.0
 
@@ -80,7 +80,7 @@ jobs:
       max_rto_seconds: ${{ steps.evidence.outputs.max_rto_seconds }}
       slo_failures: ${{ steps.evidence.outputs.slo_failures }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Generate report
         run: |
@@ -105,7 +105,7 @@ jobs:
           '
 
       - name: Upload report
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: chaos-report
           path: |
@@ -117,6 +117,9 @@ jobs:
     if: always() && github.event_name == 'schedule'
     needs: [validate-manifests, generate-report]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
     steps:
       - uses: actions/github-script@v7
         env:

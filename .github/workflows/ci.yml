@@ -13,7 +13,6 @@ on:
     - cron: '0 3 * * *'
 
 env:
-  NODE_VERSION: '20'
   # Pinned nightly toolchain so fuzz runs are reproducible locally and in CI.
   FUZZ_NIGHTLY: 'nightly-2024-06-01'
 
@@ -22,9 +21,9 @@ jobs:
     name: Cost model and report
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'npm'
@@ -44,11 +43,11 @@ jobs:
     name: Price correctness validation suite
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
-          node-version: ${{ env.NODE_VERSION }}
+          node-version-file: .nvmrc
 
       - name: Validate aggregated price correctness
         run: npm run validate:prices
@@ -57,11 +56,11 @@ jobs:
     name: Configuration contract tests (env vars, ports, routes)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
-          node-version: ${{ env.NODE_VERSION }}
+          node-version-file: .nvmrc
 
       - name: Env-var contract — code reads vs .env.example
         # Fails with actionable MISSING_DOC / UNUSED_DOC lines naming the
@@ -84,6 +83,15 @@ jobs:
       - name: Workflow inventory — every workflow classified and owned
         # Issue #627. See docs/CI_WORKFLOWS.md.
         run: node scripts/check-workflow-inventory.mjs
+
+      - name: Prometheus rules — every referenced metric has an exporter
+        run: node scripts/check-prometheus-rule-metrics.mjs
+
+      - name: Node version — workflows and images follow .nvmrc
+        run: node scripts/check-node-version.mjs
+
+      - name: Root docs — only allowlisted documents at the repository root
+        run: node scripts/check-root-docs.mjs
 
       - name: Script tests — catalog signing, secret and workflow guards
         run: node --test scripts/tests/*.test.mjs
@@ -115,12 +123,12 @@ jobs:
       run:
         working-directory: services/aggregator
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Install Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
-          node-version: ${{ env.NODE_VERSION }}
+          node-version-file: .nvmrc
           cache: 'npm'
           cache-dependency-path: package-lock.json
 
@@ -143,12 +151,12 @@ jobs:
       run:
         working-directory: api
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Install Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
-          node-version: ${{ env.NODE_VERSION }}
+          node-version-file: .nvmrc
           cache: 'npm'
           cache-dependency-path: package-lock.json
 
@@ -204,18 +212,18 @@ jobs:
       contents: read
       pull-requests: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Install Java (TLC)
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
 
       - name: Install Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
-          node-version: ${{ env.NODE_VERSION }}
+          node-version-file: .nvmrc
 
       # Keyed on the lock file, i.e. on the pinned URLs and SHA-256s; the
       # installer still re-verifies every cached artifact before use.
@@ -236,7 +244,7 @@ jobs:
 
       - name: Upload verification report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: price-oracle-verification-report
           path: verification/reports/
@@ -244,7 +252,7 @@ jobs:
 
       - name: Post verification report
         if: always() && github.event_name == 'pull_request'
-        uses: actions/github-script@v7
+        uses: actions/github-script@v8
         with:
           script: |
             const fs = require('fs');
@@ -278,7 +286,7 @@ jobs:
       run:
         working-directory: contracts/price-oracle
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Install pinned nightly toolchain
         uses: dtolnay/rust-toolchain@master
@@ -323,7 +331,7 @@ jobs:
 
       - name: Upload fuzz coverage report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: fuzz-coverage-report
           path: contracts/price-oracle/fuzz-coverage-report.md
@@ -331,7 +339,7 @@ jobs:
 
       - name: Upload crash artifacts
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: fuzz-crash-artifacts
           path: |
@@ -365,7 +373,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Check aggregator port consistency (issue #590)
         run: node scripts/check-port-consistency.mjs
@@ -416,12 +424,12 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Install Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
-          node-version: ${{ env.NODE_VERSION }}
+          node-version-file: .nvmrc
           cache: 'npm'
           cache-dependency-path: package-lock.json
 
@@ -457,7 +465,7 @@ jobs:
 
       - name: Upload benchmark results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: benchmark-results
           path: scripts/benchmark-baseline.json
@@ -473,12 +481,12 @@ jobs:
     name: API integration tests (live stack)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Install Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
-          node-version: ${{ env.NODE_VERSION }}
+          node-version-file: .nvmrc
           cache: 'npm'
           cache-dependency-path: package-lock.json
 

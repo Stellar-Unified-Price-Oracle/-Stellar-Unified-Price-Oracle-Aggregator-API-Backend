@@ -23,7 +23,7 @@ spec:
           restartPolicy: OnFailure
           containers:
             - name: extend-ttl
-              image: node:20-slim
+              image: node:26-slim
               imagePullPolicy: IfNotPresent
               envFrom:
                 - secretRef:
