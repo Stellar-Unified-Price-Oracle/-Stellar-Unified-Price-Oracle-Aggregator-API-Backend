@@ -65,7 +65,6 @@ if (from !== undefined && to !== undefined && from >= to) {
 
 const EXPECTED_INTERVAL_SEC = Number(process.env.HISTORY_EXPECTED_INTERVAL_SEC ?? 60);
 const GAP_ALERT_SEC = Number(process.env.HISTORY_GAP_ALERT_SEC ?? 900);
-const EXPECTED_INTERVAL_SEC = Number(process.env.HISTORY_EXPECTED_INTERVAL_SEC ?? 60);
 
 function validateRange(): void {
   if (from !== undefined && !Number.isFinite(from)) {
@@ -97,18 +96,48 @@ if (!dataDir) {
 }
 
 interface Snapshot {
-  asset: string;
   price: string | number;
   decimals: number;
   source: string;
   timestamp: number;
 }
 
+function assetFromFile(file: string): string {
+  return path.basename(file).replace(/^history-/i, '').replace(/\.json$/i, '').toUpperCase();
+}
+
+/** Snapshot plus the aggregator's append-only journal (complete lines only). */
 function loadFile(file: string): Snapshot[] {
   const raw = fs.readFileSync(file, 'utf-8');
-  if (!raw.trim()) return [];
-  const parsed = JSON.parse(raw);
-  return Array.isArray(parsed) ? parsed : [];
+  const parsed = raw.trim() ? JSON.parse(raw) : [];
+  const snapshot: Snapshot[] = Array.isArray(parsed) ? parsed : [];
+  const journalPath = `${file.replace(/\.json$/i, '')}.jsonl`;
+  if (!fs.existsSync(journalPath)) return snapshot;
+  const journalRaw = fs.readFileSync(journalPath, 'utf-8');
+  const complete = journalRaw.slice(0, journalRaw.lastIndexOf('\n') + 1);
+  const journal = complete
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as Snapshot);
+  return [...snapshot, ...journal];
+}
+
+/**
+ * The poll loop stores one entry per (source, asset, observedAt); repeats of a
+ * provider's cached value are skipped. Replays follow the same rule so a
+ * backfill cannot reintroduce them.
+ */
+function dedupeObservations(asset: string, rows: Snapshot[]): { kept: Snapshot[]; duplicates: number } {
+  const seen = new Set<string>();
+  const kept: Snapshot[] = [];
+  for (const row of rows) {
+    const key = `${asset}|${String(row.source).toLowerCase()}|${row.timestamp}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    kept.push(row);
+  }
+  return { kept, duplicates: rows.length - kept.length };
 }
 
 interface RemainingGap {
@@ -186,19 +215,23 @@ async function main(): Promise<void> {
   let inserted = 0;
 
   for (const file of files) {
-    const rows = loadFile(path.join(dataDir, file)).filter((r) => {
+    const rowAsset = assetFromFile(file);
+    const inRange = loadFile(path.join(dataDir, file)).filter((r) => {
       if (from !== undefined && r.timestamp < from) return false;
       if (to !== undefined && r.timestamp > to) return false;
       return true;
     });
+    const { kept: rows, duplicates } = dedupeObservations(rowAsset, inRange);
     considered += rows.length;
+    if (duplicates > 0) {
+      console.log(`${file}: skipped ${duplicates} repeated (source, asset, observedAt) row(s)`);
+    }
     if (dryRun) {
       console.log(`[dry-run] ${file}: ${rows.length} row(s) in range`);
       continue;
     }
     let fileInserted = 0;
     for (const r of rows) {
-      const rowAsset = String(r.asset).toUpperCase();
       const res = await pool.query(
         `INSERT INTO price_history (asset, price, decimals, source, timestamp)
          VALUES ($1, $2, $3, $4, $5)
@@ -228,9 +261,7 @@ async function main(): Promise<void> {
   }
 
   // Verify the replay actually closed the gaps for the targeted range.
-  const assets = all
-    ? files.map((f) => f.replace(/^history-/i, '').replace(/\.json$/i, '').toUpperCase())
-    : [asset!];
+  const assets = all ? files.map(assetFromFile) : [asset!];
   const remaining = await findRemainingGaps(pool, assets, from, to);
   await pool.end();
 

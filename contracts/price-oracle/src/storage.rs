@@ -22,8 +22,8 @@ use soroban_sdk::{Address, Bytes, BytesN, Env, IntoVal, String, TryFromVal, Val,
 
 use crate::errors::OracleError;
 use crate::types::{
-    DataKey, FeedCatalogCommitment, GovernanceConfig, GovernanceProposal, MultiSigConfig,
-    MultiSigProposal, PriceDataPoint, SourceReputation,
+    BatchMeta, DataKey, FeedCatalogCommitment, GovernanceConfig, GovernanceProposal,
+    MultiSigConfig, MultiSigProposal, PriceDataPoint, SourceReputation,
 };
 
 pub const MAX_HISTORY_LEN: u32 = 100;
@@ -187,6 +187,33 @@ pub fn is_write_path_blocked(env: &Env, path: &String) -> bool {
     is_paused(env) || is_write_path_paused(env, path)
 }
 
+/// Named write paths for selective pausing (Issue #731). The string form is
+/// what `set_write_path_paused` stores, so admin tooling and the typed
+/// checks in the submission path agree on the same keys.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WritePath {
+    SubmitPrice,
+    SubmitBatch,
+    ApplyBatchEntry,
+}
+
+impl WritePath {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            WritePath::SubmitPrice => "submit_price",
+            WritePath::SubmitBatch => "submit_batch",
+            WritePath::ApplyBatchEntry => "apply_batch_entry",
+        }
+    }
+}
+
+/// Typed selective-pause check used by the submission paths.
+pub fn is_typed_write_path_paused(env: &Env, path: WritePath) -> bool {
+    is_write_path_paused(env, &String::from_str(env, path.as_str()))
+}
+
+// ── Proxy / upgrade keys ──────────────────────────────────────────────────────
+
 pub fn set_implementation(env: &Env, implementation: &Address) {
     env.storage()
         .instance()
@@ -325,37 +352,17 @@ fn register_asset(env: &Env, asset: &String) {
         .set(&DataKey::AssetCount, &(count + 1));
 }
 
-pub fn get_all_assets(env: &Env) -> Vec<String> {
-    match get_asset_count(env) {
-        Some(count) => {
-            let mut assets = Vec::new(env);
-            for i in 0..count {
-                if let Some(asset) =
-                    persist_get::<String>(env, &DataKey::AssetIndex(i))
-                {
-                    assets.push_back(asset);
-                }
-            }
-            assets
-        }
-        // Pre-migration layout: read the legacy vector as-is.
-        None => env
-            .storage()
-            .instance()
-            .get(&DataKey::AllAssets)
-            .unwrap_or_else(|| Vec::new(env)),
-    }
-}
-
-// ── Latest price + feed quote (per-asset: persistent) ────────────────────────
-
-pub fn set_latest_price(env: &Env, asset: &String, data_point: &PriceDataPoint) {
-    let is_new = get_latest_price(env, asset).is_none();
-    // Drain a legacy AllAssets vector even when this asset already existed.
-    materialize_asset_index(env);
-    persist_set(env, &DataKey::LatestPrice(asset.clone()), data_point);
     if is_new {
-        register_asset(env, asset);
+        // Issue #1084: AllAssets lives in persistent storage, not instance
+        // storage. Instance storage is loaded on every invocation, so an
+        // ever-growing Vec there can brick even admin/recovery calls once it
+        // exceeds the ledger-entry size limit. Fall back to the legacy
+        // instance copy once, for deployments written before this change.
+        let mut assets = get_all_assets(env);
+        assets.push_back(asset.clone());
+        env.storage()
+            .persistent()
+            .set(&DataKey::AllAssets, &assets);
     }
 }
 
@@ -613,7 +620,102 @@ pub fn extend_instance_ttl(
     Ok(())
 }
 
-pub fn extend_instance_ttl_default(env: &Env) {
+pub fn get_all_assets(env: &Env) -> Vec<String> {
+    // Issue #1084: persistent first; legacy instance copy as migration fallback.
+    if let Some(assets) = env.storage().persistent().get(&DataKey::AllAssets) {
+        return assets;
+    }
+    env.storage()
+        .instance()
+        .get(&DataKey::AllAssets)
+        .unwrap_or_else(|| Vec::new(env))
+}
+
+// ── Issue #1084 — registered-feed catalog ────────────────────────────────────
+//
+// The on-chain feed catalog was previously only a hash commitment
+// (FeedCatalogCommitment): nothing on the write path consulted it, so any
+// authorized source could mint unlimited new assets. Registration is now a
+// per-feed flag; enforcement is an explicit admin toggle so an existing
+// deployment can register its live feeds first and only then turn the gate
+// on, instead of every feed breaking at upgrade time. A hard cap on the
+// asset list applies regardless, so the list cannot grow without bound even
+// before enforcement is enabled.
+
+/// Hard ceiling on distinct assets, enforced even with the registry gate off.
+pub const MAX_ASSETS: u32 = 512;
+
+pub fn set_feed_registered(env: &Env, asset: &String, active: bool) {
+    env.storage()
+        .persistent()
+        .set(&DataKey::RegisteredFeed(asset.clone()), &active);
+}
+
+pub fn is_feed_registered(env: &Env, asset: &String) -> bool {
+    env.storage()
+        .persistent()
+        .get(&DataKey::RegisteredFeed(asset.clone()))
+        .unwrap_or(false)
+}
+
+pub fn set_feed_registry_enforced(env: &Env, enforced: bool) {
+    env.storage()
+        .instance()
+        .set(&DataKey::FeedRegistryEnforced, &enforced);
+}
+
+pub fn is_feed_registry_enforced(env: &Env) -> bool {
+    env.storage()
+        .instance()
+        .get(&DataKey::FeedRegistryEnforced)
+        .unwrap_or(false)
+}
+
+/// Gate every price write through the feed catalog (#1084).
+///
+/// Assets that already have a price are grandfathered: they are already in
+/// `AllAssets`, so allowing their updates cannot grow storage, and turning
+/// enforcement on must not freeze live feeds that predate registration.
+/// A *new* asset is rejected with `UnregisteredAsset` when enforcement is on
+/// and it is not registered/active, and always rejected once `MAX_ASSETS`
+/// distinct assets exist. Rejection happens before any storage write, so
+/// repeated unregistered writes cannot grow instance (or persistent) state.
+pub fn ensure_asset_writable(env: &Env, asset: &String) -> Result<(), OracleError> {
+    if get_latest_price(env, asset).is_some() {
+        return Ok(());
+    }
+    if is_feed_registry_enforced(env) && !is_feed_registered(env, asset) {
+        return Err(OracleError::UnregisteredAsset);
+    }
+    if get_all_assets(env).len() >= MAX_ASSETS {
+        return Err(OracleError::UnregisteredAsset);
+    }
+    Ok(())
+}
+
+/// Policy version reported in snapshots/evidence: the committed feed-catalog
+/// version, or 1 before any catalog has been committed.
+pub fn get_policy_version(env: &Env) -> u32 {
+    get_feed_catalog_commitment(env).map(|c| c.version).unwrap_or(1)
+}
+
+// ── Trusted assets ────────────────────────────────────────────────────────────
+
+pub fn set_trusted_asset(env: &Env, asset: &String, trusted: bool) {
+    env.storage()
+        .instance()
+        .set(&DataKey::TrustedAsset(asset.clone()), &trusted);
+}
+
+pub fn is_trusted_asset(env: &Env, asset: &String) -> bool {
+    env.storage()
+        .instance()
+        .get(&DataKey::TrustedAsset(asset.clone()))
+        .unwrap_or(false)
+}
+
+// Issue #69 — deviation threshold
+pub fn set_deviation_threshold(env: &Env, threshold_bps: u32) {
     env.storage()
         .instance()
         .extend_ttl(TTL_FLOOR_LEDGERS, TTL_EXTEND_TO_LEDGERS);
@@ -621,152 +723,130 @@ pub fn extend_instance_ttl_default(env: &Env) {
 
 // ── Merkle batches: root/size/bitmap (per-batch: persistent) ─────────────────
 
-pub fn get_batch_nonce(env: &Env) -> u64 {
-    env.storage().instance().get(&DataKey::BatchNonce).unwrap_or(0)
+// Issue #1081 — batch nonces, roots, sizes, applied-leaf trackers and prune
+// watermarks are all keyed by committer.  Two sources can therefore commit
+// at the same nonce value concurrently; replay protection is per source
+// (a source can never reuse its own nonce), and retention pruning for one
+// committer never evicts another committer's roots.
+pub fn get_batch_nonce(env: &Env, source: &Address) -> u64 {
+    env.storage()
+        .instance()
+        .get(&DataKey::BatchNonce(source.clone()))
+        .unwrap_or(0)
 }
 
-pub fn increment_batch_nonce(env: &Env) -> u64 {
-    let next = get_batch_nonce(env) + 1;
-    env.storage().instance().set(&DataKey::BatchNonce, &next);
+pub fn increment_batch_nonce(env: &Env, source: &Address) -> u64 {
+    let next = get_batch_nonce(env, source) + 1;
+    env.storage()
+        .instance()
+        .set(&DataKey::BatchNonce(source.clone()), &next);
     next
 }
 
-pub fn set_batch_root(env: &Env, nonce: u64, root: &Bytes) {
-    persist_set(env, &DataKey::BatchRoot(nonce), root);
-    prune_batch_roots(env, nonce + 1);
+// Issue #385 — Merkle batch replay / DoS hardening.
+//
+// Only the most recent RETAINED_BATCH_ROOTS roots per committer are
+// retained.  Older roots (and their applied-leaf trackers) are pruned on
+// every new batch commit by that committer so batch bookkeeping cannot
+// grow without bound over the contract's lifetime.  A per-committer
+// watermark avoids rescanning already-pruned nonces on each commit.
+pub const RETAINED_BATCH_ROOTS: u64 = 16;
+
+pub fn set_batch_root(env: &Env, source: &Address, nonce: u64, root: &Bytes) {
+    env.storage()
+        .instance()
+        .set(&DataKey::BatchRoot(source.clone(), nonce), root);
+    // The just-committed root is at `nonce`; the next batch will be `nonce + 1`.
+    prune_batch_roots(env, source, nonce + 1);
 }
 
-pub fn get_batch_root(env: &Env, nonce: u64) -> Option<Bytes> {
-    persist_get(env, &DataKey::BatchRoot(nonce))
+/// Store the number of entries in a batch alongside its root.
+/// Required for enforce leaf_index < batch_size (Issue #567).
+pub fn set_batch_size(env: &Env, source: &Address, nonce: u64, size: u32) {
+    env.storage()
+        .instance()
+        .set(&DataKey::BatchSize(source.clone(), nonce), &size);
 }
 
-pub fn set_batch_size(env: &Env, nonce: u64, size: u32) {
-    persist_set(env, &DataKey::BatchSize(nonce), &size);
+pub fn get_batch_size(env: &Env, source: &Address, nonce: u64) -> Option<u32> {
+    env.storage()
+        .instance()
+        .get(&DataKey::BatchSize(source.clone(), nonce))
 }
 
-pub fn get_batch_size(env: &Env, nonce: u64) -> Option<u32> {
-    persist_get(env, &DataKey::BatchSize(nonce))
+pub fn get_batch_root(env: &Env, source: &Address, nonce: u64) -> Option<Bytes> {
+    env.storage()
+        .instance()
+        .get(&DataKey::BatchRoot(source.clone(), nonce))
 }
 
-fn bitmap_words(size: u32) -> u32 {
-    size.min(MAX_BATCH_SIZE).div_ceil(64)
-}
-
-fn prune_batch_roots(env: &Env, current_nonce: u64) {
+fn prune_batch_roots(env: &Env, source: &Address, current_nonce: u64) {
     let keep_from = current_nonce.saturating_sub(RETAINED_BATCH_ROOTS);
-    let watermark = get_batch_prune_watermark(env);
+    let watermark = get_batch_prune_watermark(env, source);
     let prune_to = keep_from.max(watermark).min(current_nonce);
     let mut k = watermark;
     while k < prune_to {
-        // Remove the bitmap together with its root (Issue #1072).
-        let words = get_batch_size(env, k).map(bitmap_words).unwrap_or(MAX_BATCH_SIZE / 64);
-        for w in 0..words {
-            persist_remove(env, &DataKey::BatchAppliedWord(k, w));
-        }
-        persist_remove(env, &DataKey::BatchRoot(k));
-        persist_remove(env, &DataKey::BatchSize(k));
-        persist_remove(env, &DataKey::BatchAppliedLeaves(k));
+        env.storage()
+            .instance()
+            .remove(&DataKey::BatchRoot(source.clone(), k));
+        env.storage()
+            .instance()
+            .remove(&DataKey::BatchSize(source.clone(), k));
+        env.storage()
+            .instance()
+            .remove(&DataKey::BatchMeta(k));
+        env.storage()
+            .instance()
+            .remove(&DataKey::BatchAppliedLeaves(k));
         k += 1;
     }
     if prune_to > watermark {
         env.storage()
             .instance()
-            .set(&DataKey::BatchPruneWatermark, &prune_to);
+            .set(&DataKey::BatchPruneWatermark(source.clone()), &prune_to);
     }
 }
 
-pub fn get_batch_prune_watermark(env: &Env) -> u64 {
+pub fn get_batch_prune_watermark(env: &Env, source: &Address) -> u64 {
     env.storage()
         .instance()
-        .get(&DataKey::BatchPruneWatermark)
+        .get(&DataKey::BatchPruneWatermark(source.clone()))
         .unwrap_or(0)
 }
 
-/// Convert a legacy applied-leaf Vec (instance) into bitmap words, once.
-fn migrate_legacy_applied_leaves(env: &Env, nonce: u64) {
-    let key = DataKey::BatchAppliedLeaves(nonce);
-    if let Some(applied) = env.storage().instance().get::<DataKey, Vec<u32>>(&key) {
-        for i in 0..applied.len() {
-            if let Some(leaf) = applied.get(i) {
-                if leaf < MAX_BATCH_SIZE {
-                    let word_key = DataKey::BatchAppliedWord(nonce, leaf / 64);
-                    let word: u64 = persist_get(env, &word_key).unwrap_or(0);
-                    persist_set(env, &word_key, &(word | (1u64 << (leaf % 64))));
-                }
-            }
-        }
-        env.storage().instance().remove(&key);
-    }
+/// Applied-leaf tracker for a committed batch (Issue #385).
+///
+/// `apply_batch_entry` is permissionless (the Merkle proof is the
+/// authorization), so without a per-batch applied-set anyone could re-apply
+/// the same leaf repeatedly, spamming history with duplicate entries.  The
+/// tracker makes each leaf single-use per (committer, batch); it is pruned
+/// together with its root once the batch ages out of RETAINED_BATCH_ROOTS.
+pub fn get_batch_applied_leaves(env: &Env, source: &Address, nonce: u64) -> Vec<u32> {
+    env.storage()
+        .instance()
+        .get(&DataKey::BatchAppliedLeaves(source.clone(), nonce))
+        .unwrap_or_else(|| Vec::new(env))
 }
 
-pub fn is_batch_leaf_applied(env: &Env, nonce: u64, leaf_index: u32) -> bool {
-    if leaf_index >= MAX_BATCH_SIZE {
-        return false;
+pub fn mark_batch_leaf_applied(
+    env: &Env,
+    source: &Address,
+    nonce: u64,
+    leaf_index: u32,
+) -> Result<(), OracleError> {
+    let mut applied = get_batch_applied_leaves(env, source, nonce);
+    for i in 0..applied.len() {
+        if let Some(idx) = applied.get(i) {
+            if idx == leaf_index {
+                return Err(OracleError::BatchEntryAlreadyApplied);
+            }
+        }
     }
-    let word: u64 =
-        persist_get(env, &DataKey::BatchAppliedWord(nonce, leaf_index / 64)).unwrap_or(0);
-    if word & (1u64 << (leaf_index % 64)) != 0 {
-        return true;
-    }
-    // Pre-migration tracker.
     if let Some(applied) = env
         .storage()
         .instance()
-        .get::<DataKey, Vec<u32>>(&DataKey::BatchAppliedLeaves(nonce))
-    {
-        for i in 0..applied.len() {
-            if applied.get(i) == Some(leaf_index) {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-/// O(1) applied-leaf marking (Issue #1072): one bitmap word read + write,
-/// keyed by (nonce, word_index) in persistent storage with TTL extension.
-pub fn mark_batch_leaf_applied(env: &Env, nonce: u64, leaf_index: u32) -> Result<(), OracleError> {
-    if leaf_index >= MAX_BATCH_SIZE {
-        return Err(OracleError::BatchTooLarge);
-    }
-    migrate_legacy_applied_leaves(env, nonce);
-    let word_key = DataKey::BatchAppliedWord(nonce, leaf_index / 64);
-    let word: u64 = persist_get(env, &word_key).unwrap_or(0);
-    let bit = 1u64 << (leaf_index % 64);
-    if word & bit != 0 {
-        return Err(OracleError::BatchEntryAlreadyApplied);
-    }
-    persist_set(env, &word_key, &(word | bit));
+        .set(&DataKey::BatchAppliedLeaves(source.clone(), nonce), &applied);
     Ok(())
-}
-
-/// Reconstruct the applied-leaf list from the bitmap (compatibility read;
-/// the write path never scans this).
-pub fn get_batch_applied_leaves(env: &Env, nonce: u64) -> Vec<u32> {
-    let mut result = Vec::new(env);
-    let size = get_batch_size(env, nonce).unwrap_or(MAX_BATCH_SIZE);
-    for w in 0..bitmap_words(size) {
-        let word: u64 = persist_get(env, &DataKey::BatchAppliedWord(nonce, w)).unwrap_or(0);
-        for b in 0..64u32 {
-            if word & (1u64 << b) != 0 {
-                result.push_back(w * 64 + b);
-            }
-        }
-    }
-    if let Some(applied) = env
-        .storage()
-        .instance()
-        .get::<DataKey, Vec<u32>>(&DataKey::BatchAppliedLeaves(nonce))
-    {
-        for i in 0..applied.len() {
-            if let Some(leaf) = applied.get(i) {
-                if !result.contains(&leaf) {
-                    result.push_back(leaf);
-                }
-            }
-        }
-    }
-    result
 }
 
 // ── Fees / whitelist ─────────────────────────────────────────────────────────
@@ -1022,85 +1102,106 @@ pub fn set_feed_catalog_commitment(env: &Env, commitment: &FeedCatalogCommitment
         .set(&DataKey::FeedCatalogCommitment, commitment);
 }
 
-// ── Eager migration (Issue #1073) ────────────────────────────────────────────
-//
-// Moves legacy instance entries for the named assets/sources/batches into
-// persistent storage (converting history and applied-leaf vectors), so an
-// operator can drain instance storage in bounded calls after upgrade
-// instead of waiting for lazy per-key migration. Idempotent. Returns the
-// number of entries moved/converted.
-pub fn migrate_legacy_state(
-    env: &Env,
-    assets: &Vec<String>,
-    sources: &Vec<Address>,
-    batch_nonces: &Vec<u64>,
-) -> u32 {
-    let mut moved = 0u32;
-    if get_asset_count(env).is_none()
-        && env.storage().instance().has(&DataKey::AllAssets)
-    {
-        materialize_asset_index(env);
-        moved += 1;
+
+// ── Issue #1075 — batch committer binding ────────────────────────────────────
+
+pub fn set_batch_meta(env: &Env, nonce: u64, meta: &BatchMeta) {
+    env.storage()
+        .instance()
+        .set(&DataKey::BatchMeta(nonce), meta);
+}
+
+pub fn get_batch_meta(env: &Env, nonce: u64) -> Option<BatchMeta> {
+    env.storage().instance().get(&DataKey::BatchMeta(nonce))
+}
+
+// ── Issue #1078 — feed catalog decimals ──────────────────────────────────────
+
+/// Catalog decimals for a registered feed, set at registration and changed
+/// only through the governed `UpdateAssetDecimals` proposal.
+pub fn get_feed_decimals(env: &Env, asset: &String) -> Option<u32> {
+    env.storage()
+        .instance()
+        .get(&DataKey::FeedDecimals(asset.clone()))
+}
+
+pub fn set_feed_decimals(env: &Env, asset: &String, decimals: u32) {
+    env.storage()
+        .instance()
+        .set(&DataKey::FeedDecimals(asset.clone()), &decimals);
+}
+
+// ── Issue #1077 — per-feed deviation guard configuration ─────────────────────
+
+/// Default max age of the reference price for the deviation guard. A
+/// reference older than this no longer freezes the feed: the market may
+/// legitimately have moved beyond the threshold during the outage.
+pub const DEFAULT_DEVIATION_MAX_AGE_SECS: u64 = 3_600;
+
+pub fn set_feed_deviation_threshold(env: &Env, asset: &String, threshold_bps: Option<u32>) {
+    match threshold_bps {
+        Some(bps) => env
+            .storage()
+            .instance()
+            .set(&DataKey::FeedDeviationThreshold(asset.clone()), &bps),
+        None => env
+            .storage()
+            .instance()
+            .remove(&DataKey::FeedDeviationThreshold(asset.clone())),
     }
-    for i in 0..assets.len() {
-        if let Some(asset) = assets.get(i) {
-            if migrate_key::<PriceDataPoint>(env, &DataKey::LatestPrice(asset.clone())) {
-                moved += 1;
-            }
-            if migrate_key::<bool>(env, &DataKey::TrustedAsset(asset.clone())) {
-                moved += 1;
-            }
-            if migrate_key::<bool>(env, &DataKey::FeedPaused(asset.clone())) {
-                moved += 1;
-            }
-            if legacy_history(env, &asset).is_some() {
-                migrate_legacy_history(env, &asset);
-                moved += 1;
-            }
-        }
+}
+
+pub fn get_feed_deviation_threshold(env: &Env, asset: &String) -> Option<u32> {
+    env.storage()
+        .instance()
+        .get(&DataKey::FeedDeviationThreshold(asset.clone()))
+}
+
+/// Effective deviation threshold for a feed: the per-feed override when set,
+/// otherwise the global threshold.
+pub fn effective_deviation_threshold(env: &Env, asset: &String) -> Option<u32> {
+    get_feed_deviation_threshold(env, asset).or_else(|| get_deviation_threshold(env))
+}
+
+pub fn set_deviation_max_age_secs(env: &Env, secs: u64) {
+    env.storage()
+        .instance()
+        .set(&DataKey::DeviationMaxAgeSecs, &secs);
+}
+
+pub fn get_deviation_max_age_secs(env: &Env) -> u64 {
+    env.storage()
+        .instance()
+        .get(&DataKey::DeviationMaxAgeSecs)
+        .unwrap_or(DEFAULT_DEVIATION_MAX_AGE_SECS)
+}
+
+/// Arm a one-shot governed rebase for a feed (Issue #1077).
+pub fn set_feed_rebase_pending(env: &Env, asset: &String, pending: bool) {
+    if pending {
+        env.storage()
+            .instance()
+            .set(&DataKey::FeedRebasePending(asset.clone()), &true);
+    } else {
+        env.storage()
+            .instance()
+            .remove(&DataKey::FeedRebasePending(asset.clone()));
     }
-    for i in 0..sources.len() {
-        if let Some(source) = sources.get(i) {
-            if migrate_key::<bool>(env, &DataKey::Source(source.clone())) {
-                moved += 1;
-            }
-            if migrate_key::<String>(env, &DataKey::SourceName(source.clone())) {
-                moved += 1;
-            }
-            if migrate_key::<SourceReputation>(env, &DataKey::SourceReputation(source.clone())) {
-                moved += 1;
-            }
-            if migrate_key::<i128>(env, &DataKey::StakeInfo(source.clone())) {
-                moved += 1;
-            }
-            if migrate_key::<Address>(env, &DataKey::StakeToken(source.clone())) {
-                moved += 1;
-            }
-            if migrate_key::<u32>(env, &DataKey::SlashCount(source.clone())) {
-                moved += 1;
-            }
-            if migrate_key::<bool>(env, &DataKey::Whitelist(source.clone())) {
-                moved += 1;
-            }
-        }
+}
+
+pub fn is_feed_rebase_pending(env: &Env, asset: &String) -> bool {
+    env.storage()
+        .instance()
+        .get(&DataKey::FeedRebasePending(asset.clone()))
+        .unwrap_or(false)
+}
+
+/// Consume an armed rebase, returning true exactly once per arming.
+pub fn take_feed_rebase(env: &Env, asset: &String) -> bool {
+    if is_feed_rebase_pending(env, asset) {
+        set_feed_rebase_pending(env, asset, false);
+        true
+    } else {
+        false
     }
-    for i in 0..batch_nonces.len() {
-        if let Some(nonce) = batch_nonces.get(i) {
-            if migrate_key::<Bytes>(env, &DataKey::BatchRoot(nonce)) {
-                moved += 1;
-            }
-            if migrate_key::<u32>(env, &DataKey::BatchSize(nonce)) {
-                moved += 1;
-            }
-            if env
-                .storage()
-                .instance()
-                .has(&DataKey::BatchAppliedLeaves(nonce))
-            {
-                migrate_legacy_applied_leaves(env, nonce);
-                moved += 1;
-            }
-        }
-    }
-    moved
 }

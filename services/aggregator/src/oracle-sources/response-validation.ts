@@ -28,7 +28,7 @@ export type ProviderFetchResult =
   | { kind: 'no-price'; reason: string }
   | { kind: 'invalid-payload'; reason: string; issues: string };
 
-export type ProviderSchemaName = 'chainlink' | 'redstone' | 'band' | 'reflector';
+export type ProviderSchemaName = 'cryptocompare' | 'redstone' | 'band' | 'reflector' | 'chainlink';
 
 /** Hard bounds for decimals: scaling by 10^decimals must stay representable. */
 export const MIN_DECIMALS = 0;
@@ -47,19 +47,19 @@ const priceField = z.union([z.string(), z.number()]).refine(
 );
 
 const decimalsField = z
-  .number({ invalid_type_error: 'decimals must be a number' })
+  .number({ error: (issue) => (issue.input === undefined ? undefined : 'decimals must be a number') })
   .int('decimals must be an integer')
   .min(MIN_DECIMALS, `decimals must be >= ${MIN_DECIMALS}`)
   .max(MAX_DECIMALS, `decimals must be <= ${MAX_DECIMALS}`);
 
 const timestampSeconds = z
-  .number({ invalid_type_error: 'timestamp must be a number' })
+  .number({ error: (issue) => (issue.input === undefined ? undefined : 'timestamp must be a number') })
   .int('timestamp must be an integer')
   .nonnegative('timestamp must be non-negative');
 
 // ── Per-provider response schemas ────────────────────────────────────────────
 
-const chainlinkResponse = z
+const cryptocompareResponse = z
   .object({
     USD: z
       .object({
@@ -101,7 +101,8 @@ const reflectorResponse = z
   .passthrough();
 
 const SCHEMAS: Record<ProviderSchemaName, z.ZodTypeAny> = {
-  chainlink: chainlinkResponse,
+  cryptocompare: cryptocompareResponse,
+  chainlink: cryptocompareResponse, // legacy alias (#1095)
   redstone: redstoneResponse,
   band: bandResponse,
   reflector: reflectorResponse,
@@ -138,8 +139,9 @@ export function parseProviderResponse(
   const data = parsed.data;
 
   switch (schema) {
+    case 'cryptocompare':
     case 'chainlink': {
-      const entry = (data as z.infer<typeof chainlinkResponse>).USD;
+      const entry = (data as z.infer<typeof cryptocompareResponse>).USD;
       if (!entry) {
         return { kind: 'no-price', reason: `no USD quote for ${asset}` };
       }

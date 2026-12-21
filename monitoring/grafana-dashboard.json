@@ -89,7 +89,7 @@
       "pluginVersion": "9.2.0",
       "targets": [
         {
-          "expr": "oracle_source_health{job=\"aggregator\"}",
+          "expr": "oracle_source_uptime_percent{job=\"aggregator\"}",
           "refId": "A"
         }
       ],
@@ -364,7 +364,7 @@
       "pluginVersion": "9.2.0",
       "targets": [
         {
-          "expr": "rate(oracle_source_errors_total{job=\"aggregator\"}[5m])",
+          "expr": "sum by (source) (rate(oracle_provider_failures_total{job=\"aggregator\"}[5m]))",
           "refId": "A"
         }
       ],
@@ -499,11 +499,11 @@
       "pluginVersion": "9.2.0",
       "targets": [
         {
-          "expr": "rate(soroban_contract_invocations_total{job=\"aggregator\"}[5m])",
+          "expr": "sum by (call_type) (rate(contract_rpc_calls_total{job=\"aggregator\"}[5m]))",
           "refId": "A"
         },
         {
-          "expr": "rate(soroban_contract_errors_total{job=\"aggregator\"}[5m])",
+          "expr": "sum by (outcome) (rate(contract_submission_outcome_total{job=\"aggregator\",outcome!=\"success\"}[5m]))",
           "refId": "B"
         }
       ],
@@ -585,15 +585,15 @@
       "pluginVersion": "9.2.0",
       "targets": [
         {
-          "expr": "sum by (entry_point) (rate(oracle_gas_instructions_total{job=\"aggregator\"}[5m]))",
+          "expr": "sum by (function) (rate(contract_submission_gas_total{job=\"aggregator\"}[5m]))",
           "refId": "A"
         },
         {
-          "expr": "sum by (entry_point) (rate(oracle_gas_fee_stroops_total{job=\"aggregator\"}[5m]))",
+          "expr": "sum by (function) (rate(contract_batch_round_fees_total{job=\"aggregator\"}[5m]))",
           "refId": "B"
         }
       ],
-      "title": "Mainnet Gas Cost by Entry Point",
+      "title": "Mainnet Gas Cost by Function",
       "type": "timeseries"
     }
   ],

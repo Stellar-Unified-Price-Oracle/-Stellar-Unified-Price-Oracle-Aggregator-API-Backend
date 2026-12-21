@@ -31,6 +31,14 @@ Breaking changes that alter the exported interface bump `API_VERSION` in
 - Versioning policy document (`docs/CONTRACT_VERSIONING.md`) defining
   additive vs. breaking change rules (#383).
 
+### Security
+
+- Cargo.lock: `serde_json` 1.0.150 → 1.0.157 (RUSTSEC-2026-0649/-0650/-0659),
+  and the yanked `pin-project-lite` 0.2.17 → 0.2.19 and `spin` 0.9.8 → 0.9.9.
+  None of these crates is compiled into the contract WASM (`serde_json` runs
+  only inside the SDK's compile-time proc-macros). Accepted advisories and the soroban-sdk upgrade
+  plan are recorded in `docs/security/cargo-audit-triage.md`.
+
 ## [1.0.0] — 2026-08-27
 
 ### Added

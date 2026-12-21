@@ -43,6 +43,8 @@ mod selective_pause_test;
 #[cfg(test)]
 mod staking_test;
 #[cfg(test)]
+mod issues_1079_1082_test;
+#[cfg(test)]
 mod storage_migration_test;
 #[cfg(test)]
 mod test;
@@ -51,16 +53,17 @@ mod timestamp_monotonicity_test;
 #[cfg(test)]
 mod upgrade_migration_test;
 #[cfg(test)]
+mod batch_deviation_decimals_test;
 mod feed_catalog_test;
 #[cfg(test)]
 mod upgrade_rehearsal_test;
 #[cfg(test)]
 mod price_arithmetic_vectors_test;
 #[cfg(test)]
-mod issue_1071_1074_test;
+mod read_policy_test;
 
 pub use contract::PriceOracleContract;
 pub use governance::GovernanceContract;
 pub use multisig::MultiSigAdminContract;
 pub use proxy::ProxyContract;
-pub use types::{AssetPrice, PriceDataPoint, UsdConversionStatus};
+pub use types::{AssetPrice, PriceDataPoint};

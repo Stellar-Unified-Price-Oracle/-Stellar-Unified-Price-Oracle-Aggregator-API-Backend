@@ -19,10 +19,11 @@ export class RedstoneSource extends BaseSource {
     this.baseUrl = config.sources.redstone.baseUrl;
   }
 
-  async fetchPrice(asset: string): Promise<NormalizedPrice | null> {
+  async fetchPrice(asset: string, signal?: AbortSignal): Promise<NormalizedPrice | null> {
     const symbol = asset.toUpperCase();
     const response = await httpClient.get<unknown>(`${this.baseUrl}/prices`, {
       params: { symbols: symbol, provider: 'redstone' },
+      signal,
     });
 
     // Issue #686 — archive the raw provider response (redacted) with a

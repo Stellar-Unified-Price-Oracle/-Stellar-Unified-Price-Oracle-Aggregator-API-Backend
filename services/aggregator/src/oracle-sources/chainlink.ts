@@ -20,10 +20,11 @@ export class ChainlinkSource extends BaseSource {
     this.baseUrl = config.sources.chainlink.baseUrl;
   }
 
-  async fetchPrice(asset: string): Promise<NormalizedPrice | null> {
+  async fetchPrice(asset: string, signal?: AbortSignal): Promise<NormalizedPrice | null> {
     const symbol = this.toSymbol(asset);
     const response = await httpClient.get<unknown>(`${this.baseUrl}/price`, {
       params: { fsym: symbol, tsym: 'USD', api_key: providerApiKey(this.baseUrl, config.sources.chainlink.apiKey) },
+      signal,
     });
 
     // Issue #686 — archive the raw provider response (redacted) with a

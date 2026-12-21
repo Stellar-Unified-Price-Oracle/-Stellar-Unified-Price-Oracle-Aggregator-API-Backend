@@ -22,7 +22,9 @@ use soroban_sdk::{contractevent, Address, Bytes, BytesN, String, Symbol};
 // Version history:
 //   1 — initial schema (all events prior to Issue #724/#728)
 //   2 — adds `PriceSnapshotPublished` and `PriceEvidencePublished` (Issue #724)
-pub const EVENT_SCHEMA_VERSION: u32 = 2;
+//   3 — `SourceSlashed` carries the treasury `destination` (Issue #1080);
+//       adds `UnstakeRequested` / `StakeWithdrawn` (Issue #1079)
+pub const EVENT_SCHEMA_VERSION: u32 = 3;
 
 // ── Proxy upgrade governance (Issue #375) ─────────────────────────────────────
 
@@ -145,13 +147,35 @@ pub struct SourceStaked {
     pub amount: i128,
 }
 
-#[contractevent(data_format = "single-value")]
+#[contractevent(data_format = "vec")]
 pub struct SourceSlashed {
     #[topic]
     pub source: Address,
     #[topic]
     pub reason: String,
     pub slashed: i128,
+    /// Treasury address the slashed tokens were sent to (Issue #1080), so a
+    /// slash is auditable from events alone.  Slashed funds are always sent
+    /// to the treasury configured at execution time, immediately; there is
+    /// no held/claimable balance, so rotating the treasury only affects
+    /// future slashes.
+    pub destination: Address,
+}
+
+// Issue #1079 — unbonding lifecycle.
+#[contractevent(data_format = "vec")]
+pub struct UnstakeRequested {
+    #[topic]
+    pub source: Address,
+    pub amount: i128,
+    pub unlock_time: u64,
+}
+
+#[contractevent(data_format = "single-value")]
+pub struct StakeWithdrawn {
+    #[topic]
+    pub source: Address,
+    pub amount: i128,
 }
 
 // ── Governance ────────────────────────────────────────────────────────────────
@@ -366,6 +390,60 @@ pub struct AssetDecimalsUpdated {
     pub asset: String,
     pub old_decimals: u32,
     pub new_decimals: u32,
+    // Issue #1078 — the stored price before/after exact rescaling, so
+    // downstream consumers can see the scale change in value terms.
+    pub old_price: i128,
+    pub new_price: i128,
+}
+
+// ── Feed registration / deviation guard (Issues #1077, #1078) ────────────────
+
+#[contractevent(data_format = "vec")]
+pub struct FeedRegistered {
+    #[topic]
+    pub asset: String,
+    pub decimals: u32,
+}
+
+#[contractevent(data_format = "vec")]
+pub struct FeedDeviationThresholdSet {
+    #[topic]
+    pub asset: String,
+    pub threshold_bps: Option<u32>,
+}
+
+/// Emitted when the deviation guard rejects a submission (Issue #1077), so a
+/// stuck feed is visible off-chain. Note: Soroban discards events from a
+/// failed invocation, so indexers should also watch failed submissions;
+/// this event is what a successful-but-rejected path would carry and is
+/// visible in simulation/diagnostics today.
+#[contractevent(data_format = "vec")]
+pub struct PriceDeviationRejected {
+    #[topic]
+    pub asset: String,
+    #[topic]
+    pub source: Address,
+    pub price: i128,
+    pub prev_price: i128,
+    pub deviation_bps: u64,
+    pub threshold_bps: u32,
+}
+
+#[contractevent(data_format = "vec")]
+pub struct FeedRebaseArmed {
+    #[topic]
+    pub asset: String,
+    pub signer: Address,
+}
+
+#[contractevent(data_format = "vec")]
+pub struct FeedRebased {
+    #[topic]
+    pub asset: String,
+    #[topic]
+    pub source: Address,
+    pub price: i128,
+    pub prev_price: i128,
 }
 
 // ── Storage rent / TTL extension (Issue #572) ─────────────────────────────────

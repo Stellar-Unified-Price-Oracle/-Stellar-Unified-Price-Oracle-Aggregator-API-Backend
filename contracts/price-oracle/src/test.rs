@@ -234,7 +234,7 @@ mod tests_impl {
         client.submit_price(&oracle3, &asset, &102i128, &7u32, &env.ledger().timestamp());
 
         let price: AssetPrice = client.get_price(&asset).expect("price exists");
-        assert_eq!(price.num_sources, 3);
+        assert_eq!(price.num_sources, 1); // #1085: contributors to served value, not registry
 
         client.remove_oracle_source(&admin, &oracle2);
 
@@ -428,7 +428,7 @@ mod tests_impl {
             &env.ledger().timestamp(),
         );
         let p2: AssetPrice = client.get_price(&asset).expect("price exists");
-        assert_eq!(p2.num_sources, 2);
+        assert_eq!(p2.num_sources, 1); // #1085: latest value is oracle2's single submission
 
         // oracle3 submits third price; all are retained
         client.submit_price(
@@ -439,7 +439,7 @@ mod tests_impl {
             &env.ledger().timestamp(),
         );
         let p3: AssetPrice = client.get_price(&asset).expect("price exists");
-        assert_eq!(p3.num_sources, 3);
+        assert_eq!(p3.num_sources, 1); // #1085: latest value is oracle3's single submission
     }
 
     #[test]
@@ -481,7 +481,7 @@ mod tests_impl {
         let price: AssetPrice = client.get_price(&asset).expect("price exists");
         // The aggregate price should be the median (65200)
         // This test verifies the on-chain median is computed correctly
-        assert_eq!(price.num_sources, 3);
+        assert_eq!(price.num_sources, 1); // #1085: contributors to served value, not registry
     }
 
     #[test]
@@ -568,7 +568,7 @@ mod tests_impl {
 
         let price: AssetPrice = client.get_price(&asset).expect("price exists");
         // Both sources are recorded as contributing to the aggregate
-        assert_eq!(price.num_sources, 2);
+        assert_eq!(price.num_sources, 1); // #1085: latest value is a single submission
         // Reputation computation will be measured against the aggregate
     }
 

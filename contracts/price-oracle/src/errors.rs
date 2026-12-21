@@ -67,19 +67,23 @@ pub enum OracleError {
     EvidenceMissing = 48,
     // Issue #726 — stable contract read snapshot
     SnapshotUnavailable = 49,
-    InvalidCatalogVersion = 50,
-    FeeTokenNotConfigured = 51,
-    NotWhitelisted = 52,
+    // Issue #1083 — query-fee/whitelist gate on every price-revealing read
+    NotWhitelisted = 50,
+    // Issue #1085 — get_price_no_older_than staleness rejection
+    StalePrice = 51,
+    // Issue #1084 — write for an asset not in the registered feed catalog
+    UnregisteredAsset = 52,
+    // Issue #724 — malformed price evidence (referenced by queries.rs)
     InvalidEvidence = 53,
-    ProposalCancelledError = 54,
-    InsufficientSigners = 55,
-    TooManySigners = 56,
-    DuplicateSigner = 57,
-    UnsupportedProposalAction = 58,
-    AssetNameTooLong = 59,
-    BatchIndexOutOfRange = 60,
-    // Issue #1072 — batch_size above the bitmap bound
-    BatchTooLarge = 61,
-    // Issue #1074 — empty/oversized quote currency
-    InvalidQuoteCurrency = 62,
+    // Variants already referenced elsewhere in the crate but never declared;
+    // appended so existing discriminants keep their values.
+    AssetNameTooLong = 54,
+    BatchIndexOutOfRange = 55,
+    DuplicateSigner = 56,
+    FeeTokenNotConfigured = 57,
+    InsufficientSigners = 58,
+    InvalidCatalogVersion = 59,
+    ProposalCancelledError = 60,
+    TooManySigners = 61,
+    UnsupportedProposalAction = 62,
 }

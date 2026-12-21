@@ -99,6 +99,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
   // covers the endpoints this region will actually call out to.
   const sourceUrls: string[] = [];
   for (const varName of [
+    'CRYPTOCOMPARE_BASE_URL',
     'CHAINLINK_BASE_URL',
     'REDSTONE_BASE_URL',
     'BAND_BASE_URL',
@@ -111,7 +112,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
 
   // Issue #685 — no cross-environment leakage: a region-scoped credential must
   // not silently reuse the global credential.
-  for (const varName of ['CHAINLINK_API_KEY'] as const) {
+  for (const varName of ['CRYPTOCOMPARE_API_KEY', 'CHAINLINK_API_KEY'] as const) {
     const scoped = regionScoped(env, varName);
     if (
       scoped &&
@@ -126,11 +127,21 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
   }
 
   const feedOwnership = buildFeedOwnership(parsed, regionId);
+  const cryptocompare = {
+    baseUrl: process.env.CRYPTOCOMPARE_BASE_URL || regionScoped(env, 'CRYPTOCOMPARE_BASE_URL')
+      ? resolveBaseUrl(parsed.CRYPTOCOMPARE_BASE_URL, 'CRYPTOCOMPARE_BASE_URL')
+      : resolveBaseUrl(parsed.CHAINLINK_BASE_URL, 'CHAINLINK_BASE_URL'),
+    apiKey: decryptSecret(
+      resolveApiKey(parsed.CRYPTOCOMPARE_API_KEY, 'CRYPTOCOMPARE_API_KEY') ||
+        resolveApiKey(parsed.CHAINLINK_API_KEY, 'CHAINLINK_API_KEY'),
+    ),
+  };
 
   return {
     port: parsed.PORT,
     pollingIntervalMs: parsed.POLLING_INTERVAL_MS,
     stalenessThresholdMs: parsed.STALENESS_THRESHOLD_MS,
+    hardMaxAgeMs: parsed.PRICE_HARD_MAX_AGE_MS,
 
     soroban: {
       rpcUrl: parsed.SOROBAN_RPC_URL,
@@ -139,16 +150,21 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
       adminSecret: decryptSecret(parsed.ADMIN_SECRET_KEY),
     },
 
+    onchainExporter: {
+      enabled: parsed.ONCHAIN_EXPORTER_ENABLED,
+      pollIntervalMs: parsed.ONCHAIN_EXPORTER_POLL_MS,
+      startLedger: parsed.ONCHAIN_EXPORTER_START_LEDGER,
+    },
+
     canary: {
       failureThreshold: parsed.CANARY_FAILURE_THRESHOLD,
       autoRollback: parsed.CANARY_AUTO_ROLLBACK,
     },
 
     sources: {
-      chainlink: {
-        baseUrl: resolveBaseUrl(parsed.CHAINLINK_BASE_URL, 'CHAINLINK_BASE_URL'),
-        apiKey: decryptSecret(resolveApiKey(parsed.CHAINLINK_API_KEY, 'CHAINLINK_API_KEY')),
-      },
+      cryptocompare,
+      // Legacy alias pointing at the same CryptoCompare config (#1095).
+      chainlink: cryptocompare,
       redstone: { baseUrl: resolveBaseUrl(parsed.REDSTONE_BASE_URL, 'REDSTONE_BASE_URL') },
       band: { baseUrl: resolveBaseUrl(parsed.BAND_BASE_URL, 'BAND_BASE_URL') },
       reflector: { baseUrl: resolveBaseUrl(parsed.REFLECTOR_BASE_URL, 'REFLECTOR_BASE_URL') },

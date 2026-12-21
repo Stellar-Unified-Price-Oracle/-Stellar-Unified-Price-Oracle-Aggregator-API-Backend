@@ -141,6 +141,42 @@ check(`monitoring/README.md documents /metrics on ${http}`, monReadme.includes(`
 const k6 = read('load-tests/k6/websocket-benchmark.js');
 check(`k6 websocket benchmark targets ws://${ws}`, k6.includes(`ws://localhost:${ws}`));
 
+
+// ── 7. Dockerfiles EXPOSE only real listeners (issue #1065) ────────────────
+
+function exposedPorts(rel) {
+  const ports = [];
+  for (const line of read(rel).split(/\r?\n/)) {
+    const m = line.trim().match(/^EXPOSE\s+(.+)$/);
+    if (m) ports.push(...m[1].split(/\s+/).map((p) => parseInt(p, 10)));
+  }
+  return ports;
+}
+
+const aggExpose = exposedPorts('services/aggregator/Dockerfile');
+check(
+  `aggregator Dockerfile exposes ws ${ws} + http ${http} and not base ${base}`,
+  aggExpose.includes(ws) && aggExpose.includes(http) && !aggExpose.includes(base),
+  `EXPOSE ${aggExpose.join(' ')}`,
+);
+
+const apiPortMatch = envExample.match(/^API_PORT=(\d+)\s*$/m);
+const wsPortMatch = envExample.match(/^WS_PORT=(\d+)\s*$/m);
+if (apiPortMatch && wsPortMatch) {
+  const apiExpose = exposedPorts('api/Dockerfile');
+  check(
+    'api Dockerfile exposes API_PORT + WS_PORT only',
+    apiExpose.length === 2 &&
+      apiExpose.includes(parseInt(apiPortMatch[1], 10)) &&
+      apiExpose.includes(parseInt(wsPortMatch[1], 10)),
+    `EXPOSE ${apiExpose.join(' ')}`,
+  );
+}
+
+for (const rel of ['api/Dockerfile', 'services/aggregator/Dockerfile']) {
+  check(`${rel} runs as a non-root USER`, /^USER\s+(?!root\b|0\b)\S+/m.test(read(rel)));
+}
+
 // ── Report ──────────────────────────────────────────────────────────────────
 
 for (const p of passed) console.log(`ok   ${p}`);

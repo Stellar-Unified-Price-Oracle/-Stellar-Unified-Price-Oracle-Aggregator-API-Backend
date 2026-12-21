@@ -12,11 +12,13 @@
 use soroban_sdk::{token, Address, BytesN, Env, String, Symbol, Vec};
 
 use crate::errors::OracleError;
+use soroban_sdk::Symbol;
+
 use crate::events::{
     AdminTransferAccepted, AdminTransferCancelled, AdminTransferProposed, DeviationThresholdSet,
-    FeedCatalogCommitted, FeedPaused, FeedUnpaused, FeesWithdrawn, QueryFeeSet, ReputationReset,
-    SourceAdded, SourceRemoved, StakeTreasurySet, TrustedAssetSet, WhitelistUpdated,
-    WritePathPaused, WritePathUnpaused,
+    FeedCatalogCommitted, FeedDeviationThresholdSet, FeedPaused, FeedRegistered, FeedUnpaused,
+    FeesWithdrawn, QueryFeeSet, ReputationReset, SourceAdded, SourceRemoved, StakeTreasurySet,
+    TrustedAssetSet, WhitelistUpdated, WritePathPaused, WritePathUnpaused,
 };
 use crate::storage;
 use crate::types::FeedCatalogCommitment;
@@ -342,7 +344,7 @@ pub(crate) fn pause_feed(
     env: &Env,
     admin: &Address,
     asset: &String,
-    reason: &String,
+    reason: &Symbol,
 ) -> Result<(), OracleError> {
     admin.require_auth();
     storage::verify_admin(env, admin)?;
@@ -351,7 +353,7 @@ pub(crate) fn pause_feed(
     FeedPaused {
         asset: asset.clone(),
         signer: admin.clone(),
-        reason: Symbol::new(env, "paused"),
+        reason: reason.clone(),
     }
     .publish(env);
     Ok(())
@@ -383,16 +385,16 @@ pub(crate) fn pause_write_path(
     env: &Env,
     admin: &Address,
     path: &String,
-    reason: &String,
+    reason: &Symbol,
 ) -> Result<(), OracleError> {
     admin.require_auth();
     storage::verify_admin(env, admin)?;
     storage::set_write_path_paused(env, path, true);
     let _ = reason;
     WritePathPaused {
-        path: Symbol::new(env, "write_path"),
+        path: write_path_symbol(env, path),
         signer: admin.clone(),
-        reason: Symbol::new(env, "paused"),
+        reason: reason.clone(),
     }
     .publish(env);
     Ok(())
@@ -409,7 +411,7 @@ pub(crate) fn unpause_write_path(
     storage::verify_admin(env, admin)?;
     storage::set_write_path_paused(env, path, false);
     WritePathUnpaused {
-        path: Symbol::new(env, "write_path"),
+        path: write_path_symbol(env, path),
         signer: admin.clone(),
         paused_at: env.ledger().timestamp(),
     }
@@ -417,8 +419,79 @@ pub(crate) fn unpause_write_path(
     Ok(())
 }
 
-// ── Feed catalog commitment / quote / migration / policy ─────────────────────
+// ── Feed catalog registration (Issue #1078) ──────────────────────────────────
 
+/// Register a feed in the catalog with its decimals scale. Registration is
+/// one-time: afterwards the scale changes only through the multisig-governed
+/// `UpdateAssetDecimals` proposal, which rescales the stored price exactly.
+/// If a price already exists for the asset, the registered scale must match
+/// it, so registration can never silently re-scale a live feed.
+pub(crate) fn register_feed(
+    env: &Env,
+    admin: &Address,
+    asset: &String,
+    decimals: u32,
+) -> Result<(), OracleError> {
+    admin.require_auth();
+    storage::verify_admin(env, admin)?;
+    if decimals > crate::contract::submission::MAX_DECIMALS {
+        return Err(OracleError::InvalidDecimals);
+    }
+    if storage::get_feed_decimals(env, asset).is_some() {
+        return Err(OracleError::FeedAlreadyRegistered);
+    }
+    if let Some(prev) = storage::get_latest_price(env, asset) {
+        if prev.decimals != decimals {
+            return Err(OracleError::InvalidDecimals);
+        }
+    }
+    storage::set_feed_decimals(env, asset, decimals);
+    FeedRegistered {
+        asset: asset.clone(),
+        decimals,
+    }
+    .publish(env);
+    Ok(())
+}
+
+// ── Per-feed deviation guard configuration (Issue #1077) ─────────────────────
+
+/// Set (or clear, with `None`) a per-feed deviation threshold override, so
+/// unsticking or tightening one feed never changes the guard on the rest.
+pub(crate) fn set_feed_deviation_threshold(
+    env: &Env,
+    admin: &Address,
+    asset: &String,
+    threshold_bps: Option<u32>,
+) -> Result<(), OracleError> {
+    admin.require_auth();
+    storage::verify_admin(env, admin)?;
+    storage::set_feed_deviation_threshold(env, asset, threshold_bps);
+    FeedDeviationThresholdSet {
+        asset: asset.clone(),
+        threshold_bps,
+    }
+    .publish(env);
+    Ok(())
+}
+
+/// Set how old a deviation reference price may be before it stops freezing
+/// the feed (seconds, measured against the ledger clock).
+pub(crate) fn set_deviation_max_age(
+    env: &Env,
+    admin: &Address,
+    max_age_secs: u64,
+) -> Result<(), OracleError> {
+    admin.require_auth();
+    storage::verify_admin(env, admin)?;
+    storage::set_deviation_max_age_secs(env, max_age_secs);
+    Ok(())
+}
+
+// ── Feed catalog commitment (Issue #725) ─────────────────────────────────────
+
+/// Admin path for committing a feed-catalog version; the multisig path is
+/// `ProposalAction::CommitFeedCatalog`. Versions must strictly increase.
 pub(crate) fn commit_feed_catalog(
     env: &Env,
     admin: &Address,
@@ -452,42 +525,28 @@ pub(crate) fn commit_feed_catalog(
     Ok(())
 }
 
-/// Issue #1074 — set a feed's explicit quote currency (e.g. "USD", "XLM").
-pub(crate) fn set_feed_quote(
+// ── Issue #1084 — registered-feed catalog ────────────────────────────────────
+
+pub(crate) fn register_feed(
     env: &Env,
     admin: &Address,
     asset: &String,
-    quote: &String,
+    active: bool,
 ) -> Result<(), OracleError> {
     admin.require_auth();
     storage::verify_admin(env, admin)?;
-    if quote.is_empty() || quote.len() > 16 {
-        return Err(OracleError::InvalidQuoteCurrency);
-    }
-    storage::set_feed_quote(env, asset, quote);
+    crate::merkle::validate_string_len(asset)?;
+    storage::set_feed_registered(env, asset, active);
     Ok(())
 }
 
-/// Issue #1073 — eagerly migrate legacy instance entries for bounded lists.
-pub(crate) fn migrate_storage(
+pub(crate) fn set_feed_registry_enforced(
     env: &Env,
     admin: &Address,
-    assets: &Vec<String>,
-    sources: &Vec<Address>,
-    batch_nonces: &Vec<u64>,
-) -> Result<u32, OracleError> {
-    admin.require_auth();
-    storage::verify_admin(env, admin)?;
-    Ok(storage::migrate_legacy_state(env, assets, sources, batch_nonces))
-}
-
-pub(crate) fn set_policy_version(
-    env: &Env,
-    admin: &Address,
-    version: u32,
+    enforced: bool,
 ) -> Result<(), OracleError> {
     admin.require_auth();
     storage::verify_admin(env, admin)?;
-    storage::set_policy_version(env, version);
+    storage::set_feed_registry_enforced(env, enforced);
     Ok(())
 }

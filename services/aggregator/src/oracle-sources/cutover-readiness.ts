@@ -17,7 +17,7 @@ const feedSchema = z.object({
 
 export const cutoverEvidenceSchema = z.object({
   version: z.literal(1),
-  provider: z.enum(['chainlink', 'redstone', 'band', 'reflector']),
+  provider: z.enum(['cryptocompare', 'redstone', 'band', 'reflector', 'chainlink']),
   fromVersion: evidenceLink,
   toVersion: evidenceLink,
   owner: evidenceLink,

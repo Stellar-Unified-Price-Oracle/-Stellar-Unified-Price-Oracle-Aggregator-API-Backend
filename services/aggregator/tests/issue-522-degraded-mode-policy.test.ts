@@ -208,9 +208,9 @@ describe('Issue #522: Define explicit degraded-mode policy', () => {
 
   it('should compute correct median regardless of degradation', () => {
     const xlmPrices = [
-      createNormalizedPrice('XLM', BigInt('1000000000'), 'chainlink'),
+      createNormalizedPrice('XLM', BigInt('1100000000'), 'chainlink'),
       createNormalizedPrice('XLM', BigInt('1200000000'), 'redstone'),
-      createNormalizedPrice('XLM', BigInt('1400000000'), 'band'),
+      createNormalizedPrice('XLM', BigInt('1300000000'), 'band'),
     ];
 
     xlmPrices.forEach((p) => aggregator.updateSourcePrice(p));

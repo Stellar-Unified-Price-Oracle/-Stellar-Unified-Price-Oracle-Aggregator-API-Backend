@@ -71,10 +71,11 @@ fuzz_target!(|input: SubmitPriceInput| {
         &input.timestamp,
     );
 
-    // Invariant 2: if the call succeeded, get_price must return the submitted
-    // value unchanged.
+    // Invariant 2 (Issue #1076): no stored price is ever <= 0, whatever
+    // was submitted; and a stored price round-trips the submitted value.
     if input.use_authorized_source {
-        if let Some(price) = client.get_price(&asset) {
+        if let Ok(Ok(Some(price))) = client.try_get_price(&oracle, &asset) {
+            assert!(price.price > 0, "stored price must be positive");
             assert_eq!(price.price, input.price);
             assert_eq!(price.decimals, input.decimals);
         }

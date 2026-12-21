@@ -58,7 +58,12 @@ function verifyChecksum(buffer, expected, label) {
 }
 
 async function fetchBuffer(url) {
-  const response = await fetch(url, { redirect: 'follow' });
+  // Release-asset-id URLs (api.github.com/.../releases/assets/<id>) are pinned
+  // to one upload; they return JSON metadata unless the binary is requested.
+  const headers = /^https:\/\/api\.github\.com\/repos\/[^/]+\/[^/]+\/releases\/assets\/\d+$/.test(url)
+    ? { Accept: 'application/octet-stream' }
+    : {};
+  const response = await fetch(url, { redirect: 'follow', headers });
   if (!response.ok) throw new Error(`GET ${url} -> HTTP ${response.status}`);
   return Buffer.from(await response.arrayBuffer());
 }
@@ -113,18 +118,21 @@ async function installZ3() {
     );
   }
 
-  if (installedZ3Reports(lock.z3.version)) return join(binDir, process.platform === 'win32' ? 'z3.exe' : 'z3');
+  const downloadDir = join(toolsDir, '.download');
+  const zipPath = join(downloadDir, `z3-${lock.z3.version}-${platformKey()}.zip`);
+  const cachedZipMatches = existsSync(zipPath) && sha256(readFileSync(zipPath)) === platform.sha256.toLowerCase();
+  if (cachedZipMatches && installedZ3Reports(lock.z3.version)) {
+    return join(binDir, process.platform === 'win32' ? 'z3.exe' : 'z3');
+  }
   if (verifyOnly) {
     fail(`z3 ${lock.z3.version} is not installed; run: node scripts/install-verification-tools.mjs`);
   }
 
   mkdirSync(binDir, { recursive: true });
-  const downloadDir = join(toolsDir, '.download');
   mkdirSync(downloadDir, { recursive: true });
-  const zipPath = join(downloadDir, `z3-${lock.z3.version}-${platformKey()}.zip`);
 
   let buffer;
-  if (existsSync(zipPath)) {
+  if (cachedZipMatches) {
     buffer = readFileSync(zipPath);
   } else {
     process.stdout.write(`Downloading z3 ${lock.z3.version} (${platformKey()})\n`);

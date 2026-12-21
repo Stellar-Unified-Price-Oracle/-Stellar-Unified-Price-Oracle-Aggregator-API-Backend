@@ -149,7 +149,7 @@
       "pluginVersion": "9.2.0",
       "targets": [
         {
-          "expr": "rate(contract_submission_successes_total[5m]) / rate(contract_submissions_total[5m])",
+          "expr": "sum(rate(contract_submission_outcome_total{outcome=\"success\"}[5m])) / sum(rate(contract_submission_outcome_total[5m]))",
           "refId": "A"
         }
       ],
@@ -319,12 +319,12 @@
       "pluginVersion": "9.2.0",
       "targets": [
         {
-          "expr": "rate(contract_submission_successes_total[1m])*60",
+          "expr": "sum(rate(contract_submission_outcome_total{outcome=\"success\"}[1m]))*60",
           "legendFormat": "Success",
           "refId": "A"
         },
         {
-          "expr": "rate(contract_submission_failures_total[1m])*60",
+          "expr": "sum(rate(contract_submission_outcome_total{outcome!=\"success\"}[1m]))*60",
           "legendFormat": "Failed",
           "refId": "B"
         }
@@ -412,17 +412,17 @@
       "pluginVersion": "9.2.0",
       "targets": [
         {
-          "expr": "histogram_quantile(0.50, rate(contract_submission_latency_bucket[5m]))",
+          "expr": "histogram_quantile(0.50, rate(contract_submission_latency_seconds_bucket[5m]))",
           "legendFormat": "p50",
           "refId": "A"
         },
         {
-          "expr": "histogram_quantile(0.95, rate(contract_submission_latency_bucket[5m]))",
+          "expr": "histogram_quantile(0.95, rate(contract_submission_latency_seconds_bucket[5m]))",
           "legendFormat": "p95",
           "refId": "B"
         },
         {
-          "expr": "histogram_quantile(0.99, rate(contract_submission_latency_bucket[5m]))",
+          "expr": "histogram_quantile(0.99, rate(contract_submission_latency_seconds_bucket[5m]))",
           "legendFormat": "p99",
           "refId": "C"
         }
@@ -594,7 +594,7 @@
       "pluginVersion": "9.2.0",
       "targets": [
         {
-          "expr": "increase(contract_submission_failures_total[10m])",
+          "expr": "sum by (outcome) (increase(contract_submission_outcome_total{outcome!=\"success\"}[10m]))",
           "legendFormat": "{{reason}}",
           "refId": "A"
         }
@@ -758,12 +758,12 @@
       "pluginVersion": "9.2.0",
       "targets": [
         {
-          "expr": "contract_state_size_kb",
+          "expr": "contract_rpc_calls_per_round",
           "legendFormat": "Contract State",
           "refId": "A"
         }
       ],
-      "title": "Contract State Size",
+      "title": "Contract RPC Calls per Round",
       "type": "timeseries"
     }
   ],

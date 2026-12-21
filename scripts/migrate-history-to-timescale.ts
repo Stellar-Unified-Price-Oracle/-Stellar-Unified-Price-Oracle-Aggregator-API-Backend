@@ -37,7 +37,18 @@ async function readHistoryFile(filePath: string): Promise<any[]> {
   if (!raw) return [];
   const contents = isEncrypted(raw) ? decrypt(raw) : raw;
   const parsed = JSON.parse(contents);
-  return Array.isArray(parsed) ? parsed : [];
+  const snapshot = Array.isArray(parsed) ? parsed : [];
+
+  const journalPath = `${filePath.replace(/\.json$/, '')}.jsonl`;
+  if (!fs.existsSync(journalPath)) return snapshot;
+  const journalRaw = fs.readFileSync(journalPath, 'utf-8');
+  const complete = journalRaw.slice(0, journalRaw.lastIndexOf('\n') + 1);
+  const journal = complete
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => JSON.parse(isEncrypted(line) ? decrypt(line) : line));
+  return [...snapshot, ...journal];
 }
 
 async function ensureSchema(pool: Pool): Promise<void> {

@@ -40,7 +40,7 @@ use crate::types::{
 
 mod admin;
 mod governance;
-mod queries;
+pub(crate) mod queries;
 mod submission;
 
 // Issue #383 — ABI version of the exported interface.  Bump only for a
@@ -92,25 +92,28 @@ impl PriceOracleContract {
 
     pub fn apply_batch_entry(
         env: Env,
+        source: Address,
         batch_nonce: u64,
         entry: BatchPriceEntry,
         proof: MerkleProof,
     ) -> Result<PriceDataPoint, OracleError> {
-        submission::apply_batch_entry(&env, batch_nonce, &entry, &proof)
+        submission::apply_batch_entry(&env, &source, batch_nonce, &entry, &proof)
     }
 
-    pub fn get_batch_nonce(env: Env) -> u64 {
-        submission::get_batch_nonce(&env)
+    /// Issue #1081 — each committer has its own batch nonce counter.
+    pub fn get_batch_nonce(env: Env, source: Address) -> u64 {
+        submission::get_batch_nonce(&env, &source)
     }
 
     /// Read-only inclusion check used by off-chain tooling and tests.
     pub fn verify_batch_proof(
         env: Env,
+        source: Address,
         batch_nonce: u64,
         entry: BatchPriceEntry,
         proof: MerkleProof,
     ) -> bool {
-        submission::verify_batch_proof(&env, batch_nonce, &entry, &proof)
+        submission::verify_batch_proof(&env, &source, batch_nonce, &entry, &proof)
     }
 
     // ── Staking / slashing ─────────────────────────────────────────────────
@@ -135,6 +138,32 @@ impl PriceOracleContract {
 
     pub fn get_stake_balance(env: Env, source: Address) -> i128 {
         submission::get_stake_balance(&env, &source)
+    }
+
+    /// Issue #1079 — start unbonding `amount` of stake.  Returns the
+    /// unlock timestamp; the amount stays slashable until withdrawn.
+    pub fn request_unstake(
+        env: Env,
+        source: Address,
+        amount: i128,
+    ) -> Result<u64, OracleError> {
+        submission::request_unstake(&env, &source, amount)
+    }
+
+    /// Issue #1079 — withdraw stake whose unbonding period has elapsed.
+    pub fn withdraw_stake(env: Env, source: Address) -> Result<i128, OracleError> {
+        submission::withdraw_stake(&env, &source)
+    }
+
+    pub fn get_unbonding_stake(
+        env: Env,
+        source: Address,
+    ) -> Option<crate::types::UnbondingRequest> {
+        submission::get_unbonding_stake(&env, &source)
+    }
+
+    pub fn get_unbonding_period(_env: Env) -> u64 {
+        submission::UNBONDING_PERIOD_SECONDS
     }
 
     /// Set where slashed stake is sent.  `slash` refuses to run until this is
@@ -310,18 +339,39 @@ impl PriceOracleContract {
         queries::get_assets(&env)
     }
 
-    pub fn get_price_history(env: Env, asset: String, limit: u32) -> Vec<PriceDataPoint> {
-        queries::get_price_history(&env, &asset, limit)
+    // Issue #1083: history is gated like get_price (caller + Result).
+    pub fn get_price_history(
+        env: Env,
+        caller: Address,
+        asset: String,
+        limit: u32,
+    ) -> Result<Vec<PriceDataPoint>, OracleError> {
+        queries::get_price_history(&env, &caller, &asset, limit)
+    }
+
+    // Issue #1085: recommended consumer read — rejects stale prices.
+    pub fn get_price_no_older_than(
+        env: Env,
+        caller: Address,
+        asset: String,
+        max_age_secs: u64,
+    ) -> Result<Option<AssetPrice>, OracleError> {
+        queries::get_price_no_older_than(&env, &caller, &asset, max_age_secs)
+    }
+
+    pub fn get_policy_version(env: Env) -> u32 {
+        crate::storage::get_policy_version(&env)
     }
 
     // Issue #571 — time-bounded history query.
     pub fn get_price_history_since(
         env: Env,
+        caller: Address,
         asset: String,
         since_timestamp: u64,
         limit: u32,
-    ) -> Vec<PriceDataPoint> {
-        queries::get_price_history_since(&env, &asset, since_timestamp, limit)
+    ) -> Result<Vec<PriceDataPoint>, OracleError> {
+        queries::get_price_history_since(&env, &caller, &asset, since_timestamp, limit)
     }
 
     // Issue #561 — observable whitelist accessor.
@@ -436,82 +486,33 @@ impl PriceOracleContract {
         queries::get_feed_catalog_version(&env)
     }
 
-    // ── Issue #1074 — explicit per-feed quote currency ─────────────────────
+    // ── Issue #1084 — registered-feed catalog ─────────────────────────────
 
-    pub fn set_feed_quote(
+    /// Register (or deactivate) a feed in the on-chain catalog.
+    pub fn register_feed(
         env: Env,
         admin: Address,
         asset: String,
-        quote: String,
+        active: bool,
     ) -> Result<(), OracleError> {
-        admin::set_feed_quote(&env, &admin, &asset, &quote)
+        admin::register_feed(&env, &admin, &asset, active)
     }
 
-    pub fn get_feed_quote(env: Env, asset: String) -> String {
-        crate::storage::get_feed_quote(&env, &asset)
+    pub fn is_feed_registered(env: Env, asset: String) -> bool {
+        crate::storage::is_feed_registered(&env, &asset)
     }
 
-    // ── Issue #1073 — eager storage migration ──────────────────────────────
-
-    pub fn migrate_storage(
+    /// Turn the unregistered-asset write gate on/off (register live feeds
+    /// first; existing priced assets are grandfathered either way).
+    pub fn set_feed_registry_enforced(
         env: Env,
         admin: Address,
-        assets: Vec<String>,
-        sources: Vec<Address>,
-        batch_nonces: Vec<u64>,
-    ) -> Result<u32, OracleError> {
-        admin::migrate_storage(&env, &admin, &assets, &sources, &batch_nonces)
-    }
-
-    pub fn get_policy_version(env: Env) -> u32 {
-        crate::storage::get_policy_version(&env)
-    }
-
-    pub fn set_policy_version(
-        env: Env,
-        admin: Address,
-        version: u32,
+        enforced: bool,
     ) -> Result<(), OracleError> {
-        admin::set_policy_version(&env, &admin, version)
+        admin::set_feed_registry_enforced(&env, &admin, enforced)
     }
 
-    // ── Issue #731 — selective pause ───────────────────────────────────────
-
-    pub fn pause_feed(
-        env: Env,
-        admin: Address,
-        asset: String,
-        reason: String,
-    ) -> Result<(), OracleError> {
-        admin::pause_feed(&env, &admin, &asset, &reason)
-    }
-
-    pub fn unpause_feed(env: Env, admin: Address, asset: String) -> Result<(), OracleError> {
-        admin::unpause_feed(&env, &admin, &asset)
-    }
-
-    pub fn is_feed_paused(env: Env, asset: String) -> bool {
-        crate::storage::is_feed_paused(&env, &asset)
-    }
-
-    pub fn pause_write_path(
-        env: Env,
-        admin: Address,
-        path: String,
-        reason: String,
-    ) -> Result<(), OracleError> {
-        admin::pause_write_path(&env, &admin, &path, &reason)
-    }
-
-    pub fn unpause_write_path(
-        env: Env,
-        admin: Address,
-        path: String,
-    ) -> Result<(), OracleError> {
-        admin::unpause_write_path(&env, &admin, &path)
-    }
-
-    pub fn is_write_path_paused(env: Env, path: String) -> bool {
-        crate::storage::is_write_path_paused(&env, &path)
+    pub fn is_feed_registry_enforced(env: Env) -> bool {
+        crate::storage::is_feed_registry_enforced(&env)
     }
 }

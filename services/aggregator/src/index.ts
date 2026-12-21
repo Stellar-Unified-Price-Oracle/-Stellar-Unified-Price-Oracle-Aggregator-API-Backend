@@ -2,13 +2,14 @@ import { config, redactedConfigView } from './infrastructure/config';
 import { brownoutPolicy } from './infrastructure/brownout';
 import { tryCatchAsync } from './infrastructure/result';
 import { logger } from './observability/logger';
-import { ChainlinkSource, RedstoneSource, BandSource, ReflectorSource } from './oracle-sources';
+import { CryptoCompareSource, RedstoneSource, BandSource, ReflectorSource } from './oracle-sources';
 import { PriceAggregator } from './price-aggregation/aggregator';
 import { anomalyDetector } from './price-aggregation/anomaly-detector';
 import { driftDetector } from './price-aggregation/drift-detector';
-import { AggregatedPrice, type OracleSourceName } from './infrastructure/types';
+import { AggregatedPrice, type NormalizedPrice, type OracleSourceName } from './infrastructure/types';
 import { ContractPublisher } from './contract-publishing/publisher';
-import { appendHistoricalPrice } from './persistence/history';
+import { historyWriter, type HistoryRoundEntry } from './persistence/history-writer';
+import { ObservationDeduper, recordDuplicateSkip } from './persistence/observation-dedupe';
 import { appendUptimeSnapshot } from './persistence/uptime-history';
 import { FileArchivalService } from './persistence/file-archival';
 import { RegionPriceReplicator } from './replication/region-price-replicator';
@@ -34,9 +35,11 @@ import {
   regionPeersReporting,
   brownoutTierGauge,
   brownoutShedTotal,
+  oracleSourceFetchesTotal,
+  oracleAggregateContributionsTotal,
 } from './observability/metrics';
 import { DatabaseClient } from './persistence/database';
-import { BaseSource } from './oracle-sources/base';
+import { BaseSource, fetchSourcesConcurrently } from './oracle-sources/base';
 import {
   assessProviderConcentration,
   parseShadowSources,
@@ -47,7 +50,11 @@ import {
 import { WebSocketServer } from './infrastructure/ws-server';
 import { HealthServer } from './observability/health-server';
 import { GracefulShutdownCoordinator, type ShutdownHooks } from './infrastructure/shutdown';
+import { PollLoop } from './infrastructure/poll-loop';
+import { isAbortError, throwIfAborted } from './infrastructure/abort';
 import AlertManager from './observability/alert-manager';
+import { SourceBiasTracker } from './price-aggregation/source-bias';
+import { PriceUpdateCounters } from './observability/price-update-counters';
 import { sourceCircuitBreaker } from './price-aggregation/source-circuit-breaker';
 import { eventBus } from './domain-events';
 import { decryptSecret } from './infrastructure/crypto';
@@ -55,6 +62,7 @@ import { flushDailyCounts } from './infrastructure/cost-model';
 import { getVaultClient } from '@stellar-oracle/vault-client';
 import {
   enforceStartupCardinalityBudget,
+  incAnomaly,
   setAllowedAssets,
   setAllowedSources,
 } from './observability/cardinality';
@@ -63,37 +71,49 @@ import {
   CellTopologyError,
   type CellTopology,
 } from './infrastructure/cell-topology';
+import { SorobanRpc } from '@stellar/stellar-sdk';
+import { OnchainEventExporter } from './onchain-events/exporter';
 
 // In-process counters surfaced as structured log lines; the API /metrics
 // endpoint (prom-client) collects the canonical Prometheus metrics.
 const internalCounters = {
   priceUpdates: new Map<string, number>(),
-  anomalies: new Map<string, number>(),
 };
 
-function incPriceUpdate(asset: string, source: string): void {
-  const key = `${asset}:${source}`;
-  internalCounters.priceUpdates.set(key, (internalCounters.priceUpdates.get(key) ?? 0) + 1);
+// #1094 — a fetched price and an aggregate contribution are different
+// events; they are counted in separate series so a contributing source is
+// not counted twice per poll round.
+const priceUpdateCounters = new PriceUpdateCounters();
+
+function incSourceFetch(asset: string, source: string): void {
+  priceUpdateCounters.recordFetch(asset, source);
+  oracleSourceFetchesTotal.inc({ asset, source });
 }
 
-function incAnomaly(asset: string, method: string): void {
-  const key = `${asset}:${method}`;
-  internalCounters.anomalies.set(key, (internalCounters.anomalies.get(key) ?? 0) + 1);
+function incAggregateContributions(asset: string, sources: Iterable<string>): void {
+  const unique = Array.from(new Set(sources));
+  priceUpdateCounters.recordContributions(asset, unique);
+  for (const source of unique) {
+    oracleAggregateContributionsTotal.inc({ asset, source });
+  }
 }
 
 // #889/#890/#893 — last successfully persisted history timestamp per asset, so
 // skipped samples can be reported with the size of the gap they open.
 const lastPersistedHistoryAt = new Map<string, number>();
+const historySourceKey = (asset: string, source: string) => `${asset}|${source}`;
+// Repeated cached observations are not re-stored on the database path either.
+const dbHistoryDeduper = new ObservationDeduper();
 
 function logHistoryGapRisk(
   price: { asset: string; source: string; timestamp: number },
   reason: 'brownout_shed' | 'db_append_failed' | 'file_append_failed',
   err?: unknown,
 ): void {
-  const lastTs = lastPersistedHistoryAt.get(price.asset);
+  const lastTs = lastPersistedHistoryAt.get(historySourceKey(price.asset, price.source));
   const gapSeconds = lastTs === undefined
     ? null
-    : Math.max(0, Math.floor((price.timestamp - lastTs) / 1000));
+    : Math.max(0, Math.floor(price.timestamp - lastTs));
   logger.warn('[HistoryGap] price_history sample not persisted', {
     asset: price.asset,
     source: price.source,
@@ -121,7 +141,11 @@ try {
 }
 
 const aggregator = new PriceAggregator(undefined, process.env.VOLATILITY_FRESHNESS_POLICY
-  ? JSON.parse(process.env.VOLATILITY_FRESHNESS_POLICY) : undefined);
+  ? JSON.parse(process.env.VOLATILITY_FRESHNESS_POLICY) : undefined, {
+  // #1091 — a source whose fetch circuit is open is unavailable: its last
+  // price must not contribute or count towards confidence/degradation.
+  isSourceCircuitOpen: (source) => sourceCircuitBreaker.getStatus(source).state === 'OPEN',
+});
 const fileArchival = new FileArchivalService();
 const regionReplicator = new RegionPriceReplicator();
 const regionQuarantine = new RegionQuarantineManager();
@@ -166,7 +190,7 @@ let publisher: ContractPublisher | null = null;
 // Issue #579 — readiness flag flipped before any other shutdown step.
 let shutdownInProgress = false;
 
-async function poll(): Promise<AggregatedPrice[]> {
+async function poll(signal?: AbortSignal): Promise<AggregatedPrice[]> {
   // Issue #741 — evaluate brownout tier at the start of every cycle. Price
   // freshness and publication are never gated; only non-critical work is shed.
   const tierChange = brownoutPolicy.evaluate();
@@ -183,6 +207,9 @@ async function poll(): Promise<AggregatedPrice[]> {
 
   const sources: BaseSource[] = pollSources;
   const sourcePricesByAsset: Map<string, { source: string; price: string }[]> = new Map();
+  // Issue #524 — file-backed history is collected for the whole round and
+  // written once per asset after the fetch phase, asynchronously.
+  const roundHistory: (HistoryRoundEntry & { price: NormalizedPrice })[] = [];
   const sourceFetchStarted = performance.now();
 
   // Issue #736 — only poll the feeds assigned to this deployment's cell. A
@@ -191,8 +218,11 @@ async function poll(): Promise<AggregatedPrice[]> {
   const cellAssets = cellTopology ? cellTopology.assets : config.assets;
 
   for (const source of sources) {
-    const prices = await source.fetchAll(cellAssets);
+    const prices = await source.fetchAll(cellAssets, signal);
     for (const price of prices) {
+      // Issue #575 — a poll aborted on its deadline must not write anything:
+      // the next cycle may already own this round's history and submission.
+      throwIfAborted(signal);
       recordProviderFreshness(price);
       if (shadowSourceNames.has(price.source.toLowerCase())) {
         recordShadowObservation(price, aggregator.getFreshSourcePricesForAsset(price.asset));
@@ -206,15 +236,21 @@ async function poll(): Promise<AggregatedPrice[]> {
       });
 
       aggregator.updateSourcePrice(price);
-      incPriceUpdate(price.asset, price.source);
+      incSourceFetch(price.asset, price.source);
 
       const list = sourcePricesByAsset.get(price.asset) || [];
-      list.push({ source: price.source, price: price.price.toString() });
+      // Keep decimals with the price: cross-source comparisons must
+      // normalize scales first (#1092, #1093).
+      list.push(price);
       sourcePricesByAsset.set(price.asset, list);
 
       // Issue #741 — history persistence is non-critical; shed under reduced/minimal.
       if (brownoutPolicy.isFeatureEnabled('history_persistence')) {
         if (db && db.isInitialized()) {
+          if (dbHistoryDeduper.isDuplicate(price.asset, price.source, price.observedAt)) {
+            recordDuplicateSkip(price.asset, price.source);
+            continue;
+          }
           try {
             await db.appendHistoricalPrice(
               price.asset,
@@ -223,23 +259,25 @@ async function poll(): Promise<AggregatedPrice[]> {
               price.source,
               price.timestamp,
             );
-            lastPersistedHistoryAt.set(price.asset, price.timestamp);
+            dbHistoryDeduper.record(price.asset, price.source, price.timestamp);
+            lastPersistedHistoryAt.set(historySourceKey(price.asset, price.source), price.timestamp);
           } catch (err) {
             // #889/#890/#893 — a failed append is a silent history gap in the
             // making; surface it before the scheduled gap detector fires.
             logHistoryGapRisk(price, 'db_append_failed', err);
           }
         } else {
-          try {
-            appendHistoricalPrice(price.asset, price.price.toString(), price.decimals, price.source, price.timestamp);
-            lastPersistedHistoryAt.set(price.asset, price.timestamp);
-          } catch (err) {
-            logHistoryGapRisk(price, 'file_append_failed', err);
-            logger.error('Failed to append historical price for asset', {
-              asset: price.asset,
-              error: err instanceof Error ? err.message : String(err),
-            });
-          }
+          roundHistory.push({
+            asset: price.asset,
+            price,
+            observedAt: price.observedAt,
+            entry: {
+              price: price.price.toString(),
+              decimals: price.decimals,
+              source: price.source,
+              timestamp: price.timestamp,
+            },
+          });
         }
       } else {
         brownoutShedTotal.inc({ feature: 'history_persistence' });
@@ -261,9 +299,33 @@ async function poll(): Promise<AggregatedPrice[]> {
   }
 
   pipelineStageLatencyMs.observe({ stage: 'source_fetch', status: 'ok' }, performance.now() - sourceFetchStarted);
+  throwIfAborted(signal);
+
+  if (roundHistory.length > 0) {
+    const historyResult = await historyWriter.writeRound(roundHistory);
+    const skipped = new Set<HistoryRoundEntry>(historyResult.skipped);
+    for (const item of roundHistory) {
+      const failure = historyResult.failed.get(item.asset);
+      if (failure) {
+        logHistoryGapRisk(item.price, 'file_append_failed', failure.error);
+      } else if (!skipped.has(item)) {
+        lastPersistedHistoryAt.set(historySourceKey(item.asset, item.price.source), item.price.timestamp);
+      }
+    }
+    for (const [asset, failure] of historyResult.failed) {
+      logger.error('Failed to append historical prices for asset', {
+        asset,
+        entries: failure.entries.length,
+        error: failure.error instanceof Error ? failure.error.message : String(failure.error),
+      });
+    }
+    throwIfAborted(signal);
+  }
 
   const aggregationStarted = performance.now();
-  const aggregated = aggregator.getAllPrices();
+  // #1091 — prune assets removed from config/cell assignment and source
+  // prices past the hard maximum age before aggregating this round.
+  const aggregated = aggregator.getAllPrices(cellAssets);
   for (const asset of cellAssets) {
     for (const price of aggregator.getSourcePricesForAsset(asset)) recordProviderFreshness(price);
     const price = aggregated.find((candidate) => candidate.asset === asset);
@@ -272,12 +334,21 @@ async function poll(): Promise<AggregatedPrice[]> {
   }
   pipelineStageLatencyMs.observe({ stage: 'aggregation', status: 'ok' }, performance.now() - aggregationStarted);
 
+  // Dashboard series (issue #1063): per-source circuit breaker state.
+  for (const [source, status] of Object.entries(sourceCircuitBreaker.getAllStatuses())) {
+    oracleCircuitBreakerState.set(
+      { source },
+      status.state === 'OPEN' ? 2 : status.state === 'HALF_OPEN' ? 1 : 0,
+    );
+  }
+
   const replicationStarted = performance.now();
   regionReplicator.mergeLocalPrices(aggregated);
   pipelineStageLatencyMs.observe({ stage: 'replication', status: 'ok' }, performance.now() - replicationStarted);
   if (replicationPublisher) void replicationPublisher.publish();
-  const allSourceNames = ['chainlink', 'redstone', 'band', 'reflector'];
+  const allSourceNames = ['cryptocompare', 'redstone', 'band', 'reflector'];
   for (const ap of aggregated) {
+    throwIfAborted(signal);
     // Publish PriceAggregatedEvent
     eventBus.publish({
       type: 'price_aggregated',
@@ -286,17 +357,17 @@ async function poll(): Promise<AggregatedPrice[]> {
     });
 
     const usdPrice = BigInt(ap.price) / (10n ** BigInt(ap.decimals));
+    oraclePriceUsd.set({ asset: ap.asset }, Number(ap.price) / 10 ** ap.decimals);
     const healthStatuses = sources.map((s) => ({
       name: s.name,
       healthy: s.health.healthy,
       uptime: `${s.health.uptimePercent}%`,
+      uptimeWindow: s.health.uptimeWindow,
       consecutiveFailures: s.health.consecutiveFailures,
     }));
     logger.info(`Aggregated ${ap.asset}: ~$${usdPrice} (sources: ${ap.sources.join(', ')}, confidence: ${(ap.confidence * 100).toFixed(0)}%)`, { health: healthStatuses });
 
-    for (const src of ap.sources) {
-      incPriceUpdate(ap.asset, src);
-    }
+    incAggregateContributions(ap.asset, ap.sources);
 
     const participation: Record<string, number> = {};
     for (const src of allSourceNames) {
@@ -360,10 +431,9 @@ async function poll(): Promise<AggregatedPrice[]> {
     const sourcePrices = sourcePricesByAsset.get(ap.asset);
     if (sourcePrices && brownoutPolicy.isFeatureEnabled('source_disagreement_alerts')) {
       await alertManager.checkSourceDisagreement(ap.asset, sourcePrices);
-      const parsed = sourcePrices.map((entry) => ({ source: entry.source, price: Number(entry.price) }));
-      for (const entry of parsed) {
-        const estimate = sourceBiasTracker.observe(ap.asset, entry.source, entry.price,
-          parsed.filter((peer) => peer.source !== entry.source).map((peer) => peer.price));
+      for (const entry of sourcePrices) {
+        const estimate = sourceBiasTracker.observe(ap.asset, entry,
+          sourcePrices.filter((peer) => peer.source !== entry.source));
         if (estimate?.significant) await alertManager.reportSourceBias(ap.asset, entry.source, estimate);
       }
     } else if (sourcePrices) {
@@ -436,8 +506,10 @@ async function poll(): Promise<AggregatedPrice[]> {
     logger.warn(`Unhealthy sources: ${unhealthy.map((s) => s.name).join(', ')}`);
   }
 
+  throwIfAborted(signal);
   if (config.soroban.contractId && publisher) {
-    const published = await tryCatchAsync(() => publisher!.publishAggregated(aggregated));
+    const published = await tryCatchAsync(() => publisher!.publishAggregated(aggregated, { signal }));
+    if (!published.ok && isAbortError(published.error, signal)) throw published.error;
     if (!published.ok) {
       logger.error('Failed to publish aggregated prices to the contract', {
         assetCount: aggregated.length,
@@ -457,6 +529,7 @@ async function poll(): Promise<AggregatedPrice[]> {
     // contract itself stops receiving submissions, independent of whether
     // this aggregator process looks healthy.
     for (const asset of cellTopology ? cellTopology.assets : config.assets) {
+      throwIfAborted(signal);
       const onChainTimestamp = await publisher.getOnChainTimestamp(asset);
       if (onChainTimestamp === null) continue;
 
@@ -475,9 +548,11 @@ async function poll(): Promise<AggregatedPrice[]> {
     }
   }
 
+  throwIfAborted(signal);
   lastAggregated = aggregated;
 
   for (const source of sources) {
+    source.refreshUptime();
     // Issue #741 — uptime history snapshots are non-critical background work.
     if (brownoutPolicy.isFeatureEnabled('uptime_history')) {
       appendUptimeSnapshot(source.name, source.health);
@@ -519,9 +594,9 @@ async function main(): Promise<void> {
 
   // Enforce Prometheus cardinality budget for configured sources and assets (#553)
   // Issue #736 — scope the budget to this cell's feeds only.
-  enforceStartupCardinalityBudget(['chainlink', 'redstone', 'band', 'reflector'], cellTopology.assets);
+  enforceStartupCardinalityBudget(['cryptocompare', 'redstone', 'band', 'reflector'], cellTopology.assets);
   setAllowedAssets(cellTopology.assets);
-  setAllowedSources(['chainlink', 'redstone', 'band', 'reflector']);
+  setAllowedSources(['cryptocompare', 'redstone', 'band', 'reflector']);
 
   for (const asset of cellTopology.assets) {
     anomalyDetector.applyRuntimeConfig(asset);
@@ -587,7 +662,7 @@ async function main(): Promise<void> {
   // Issue #736 — route each source through this cell's dependency endpoints so
   // a dependency outage is confined to the cell that depends on it.
   const persistentSources = {
-    chainlink: new ChainlinkSource({ endpoint: cellTopology.dependencies.chainlink }),
+    cryptocompare: new CryptoCompareSource({ endpoint: cellTopology.dependencies.cryptocompare ?? cellTopology.dependencies.chainlink }),
     redstone: new RedstoneSource({ endpoint: cellTopology.dependencies.redstone }),
     band: new BandSource({ endpoint: cellTopology.dependencies.band }),
     reflector: new ReflectorSource({ endpoint: cellTopology.dependencies.reflector }),
@@ -620,7 +695,7 @@ async function main(): Promise<void> {
   const healthServer = new HealthServer(config.port + 2, () => ({
     evidence: (asset: string) => aggregator.getEvidence(asset),
     sourceHealth: {
-      chainlink: persistentSources.chainlink.health,
+      cryptocompare: persistentSources.cryptocompare.health,
       redstone: persistentSources.redstone.health,
       band: persistentSources.band.health,
       reflector: persistentSources.reflector.health,
@@ -686,81 +761,34 @@ async function main(): Promise<void> {
   serviceStartupDurationMs.set({ service: 'aggregator' }, startupTimeMs);
   logger.info(`Aggregator startup complete in ${startupTimeMs}ms`);
 
-  // Issue #575 — Self-scheduling poll loop with single-flight execution and deadline
-  let isPolling = false;
-  let pollTimeout: NodeJS.Timeout | null = null;
-  let isShuttingDown = false;
-  let consecutiveOverruns = 0;
+  // Issue #575 — self-scheduling, single-flight poll loop. A cycle that hits
+  // its deadline is aborted and stays in flight until poll() has actually
+  // returned, so an orphaned poll can never overlap the next cycle.
   const OVERRUN_ALERT_THRESHOLD = 3;
-
-  // Issue #579 — resolved when the cycle in flight at shutdown time finishes;
-  // the shutdown coordinator awaits it under the drain deadline.
-  let resolveInFlightCycle: (() => void) | null = null;
-
-  async function runPollWithDeadline(deadlineMs: number): Promise<AggregatedPrice[]> {
-    let timer: NodeJS.Timeout;
-    const timeoutPromise = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`Poll cycle exceeded deadline of ${deadlineMs}ms`)), deadlineMs);
-    });
-    try {
-      return await Promise.race([poll(), timeoutPromise]);
-    } finally {
-      clearTimeout(timer!);
-    }
-  }
-
-  async function executeCycle(): Promise<void> {
-    if (isShuttingDown) return;
-
-    if (isPolling) {
+  const pollLoop = new PollLoop<AggregatedPrice[]>({
+    intervalMs: config.pollingIntervalMs,
+    deadlineMs: Math.max(10_000, config.pollingIntervalMs * 1.5),
+    run: (signal) => poll(signal),
+    onResult: (prices) => wss.broadcast({ type: 'price_update', data: prices }),
+    onError: (err, aborted) => {
+      logger.error(aborted ? 'Poll cycle aborted; its remaining writes were discarded' : 'Poll cycle failed', err);
+    },
+    onOverrun: (consecutive) => {
       pollCycleOverrunsTotal.inc();
-      consecutiveOverruns++;
       logger.warn('[PollLoop] Overrun detected: previous cycle still in flight; skipping overlapping tick');
-      if (consecutiveOverruns >= OVERRUN_ALERT_THRESHOLD) {
-        logger.error(`[PollLoop] Sustained overrun alert: ${consecutiveOverruns} consecutive cycles exceeded polling interval ${config.pollingIntervalMs}ms`);
+      if (consecutive >= OVERRUN_ALERT_THRESHOLD) {
+        logger.error(`[PollLoop] Sustained overrun alert: ${consecutive} consecutive cycles exceeded polling interval ${config.pollingIntervalMs}ms`);
       }
-      return;
-    }
-
-    isPolling = true;
-    const cycleStart = performance.now();
-    const deadlineMs = Math.max(10_000, config.pollingIntervalMs * 1.5);
-
-    try {
-      const prices = await runPollWithDeadline(deadlineMs);
-      wss.broadcast({ type: 'price_update', data: prices });
-    } catch (err) {
-      logger.error('Poll cycle failed or timed out', err);
-    } finally {
-      const elapsedMs = performance.now() - cycleStart;
-      isPolling = false;
+    },
+    onCycleComplete: (elapsedMs, overran) => {
       pollCycleDurationMs.observe(elapsedMs);
-
-      if (elapsedMs > config.pollingIntervalMs) {
+      if (overran) {
         pollCycleOverrunsTotal.inc();
-        consecutiveOverruns++;
         logger.warn(`[PollLoop] Cycle duration ${elapsedMs.toFixed(0)}ms exceeded interval ${config.pollingIntervalMs}ms`);
-      } else {
-        consecutiveOverruns = 0;
       }
-
-      // Issue #579 — release the shutdown coordinator if it is waiting on us.
-      if (resolveInFlightCycle) {
-        const resolve = resolveInFlightCycle;
-        resolveInFlightCycle = null;
-        resolve();
-      }
-
-      if (!isShuttingDown) {
-        // Overrun policy: skip tick and schedule next execution after remaining interval or minimum 1000ms delay
-        const nextDelay = Math.max(1000, config.pollingIntervalMs - elapsedMs);
-        pollTimeout = setTimeout(executeCycle, nextDelay);
-      }
-    }
-  }
-
-  // Schedule first self-scheduling recurring tick
-  pollTimeout = setTimeout(executeCycle, config.pollingIntervalMs);
+    },
+  });
+  pollLoop.start();
 
   // Issue #741 — file archival is a non-critical background job; it is started
   // only when the current tier permits it and re-evaluated on tier changes.
@@ -770,31 +798,36 @@ async function main(): Promise<void> {
     brownoutShedTotal.inc({ feature: 'file_archival' });
   }
 
+  const onchainExporter =
+    config.onchainExporter.enabled && config.soroban.contractId
+      ? new OnchainEventExporter({
+          rpc: new SorobanRpc.Server(config.soroban.rpcUrl, {
+            allowHttp: config.soroban.rpcUrl.startsWith('http://'),
+          }),
+          contractId: config.soroban.contractId,
+          pollIntervalMs: config.onchainExporter.pollIntervalMs,
+          startLedger: config.onchainExporter.startLedger,
+        })
+      : null;
+  if (onchainExporter) {
+    onchainExporter.start();
+  } else {
+    logger.warn('[onchain-exporter] disabled (ONCHAIN_EXPORTER_ENABLED=false or CONTRACT_ID unset)');
+  }
+
   // Issue #579 — one idempotent handler covers SIGTERM and SIGINT.
   const shutdownHooks: ShutdownHooks = {
     flipReadiness: () => {
       shutdownInProgress = true;
-      isShuttingDown = true;
+      pollLoop.stop();
       logger.info('[Shutdown] Readiness flipped to not-ready; waiting for the in-flight poll cycle to finish');
     },
     stopScheduledWork: () => {
-      if (pollTimeout) {
-        clearTimeout(pollTimeout);
-        pollTimeout = null;
-      }
+      pollLoop.stop();
       fileArchival.stop();
+      onchainExporter?.stop();
     },
-    waitForInFlightCycle: async () => {
-      if (!isPolling) return true;
-      const drained = await Promise.race([
-        new Promise<boolean>((resolve) => {
-          resolveInFlightCycle = () => resolve(true);
-        }),
-        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), config.shutdown.drainDeadlineMs)),
-      ]);
-      resolveInFlightCycle = null;
-      return drained;
-    },
+    waitForInFlightCycle: () => pollLoop.waitForIdle(config.shutdown.drainDeadlineMs),
     drainRetryQueue: async () => {
       if (!publisher) return;
       await publisher.shutdown();
