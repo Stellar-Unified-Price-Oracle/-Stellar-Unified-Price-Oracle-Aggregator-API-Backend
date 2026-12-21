@@ -25,6 +25,40 @@ kustomize_build "${K8S_DIR}/overlays/prod-us-east-1" "/tmp/stellar-oracle-prod-u
 kustomize_build "${K8S_DIR}/overlays/prod-eu-west-1" "/tmp/stellar-oracle-prod-eu-west-1.yaml"
 kustomize_build "${K8S_DIR}/istio" "${ISTIO_OUT}"
 
+echo "==> Checking every overlay builds and each Deployment's pods match exactly one PodDisruptionBudget"
+OVERLAY_OUT_DIR="$(mktemp -d)"
+trap 'rm -rf "${OVERLAY_OUT_DIR}"' EXIT
+for overlay in "${K8S_DIR}"/overlays/*/; do
+  name="$(basename "${overlay}")"
+  kustomize_build "${overlay}" "${OVERLAY_OUT_DIR}/${name}.yaml"
+done
+python3 - "${OVERLAY_OUT_DIR}" <<'PY'
+import pathlib, sys
+try:
+    import yaml
+except ImportError:
+    print("PyYAML not installed; skipping PDB selector check")
+    sys.exit(0)
+
+failed = False
+for path in sorted(pathlib.Path(sys.argv[1]).glob('*.yaml')):
+    docs = [d for d in yaml.safe_load_all(path.read_text()) if isinstance(d, dict)]
+    pdbs = [d for d in docs if d.get('kind') == 'PodDisruptionBudget']
+    for dep in (d for d in docs if d.get('kind') == 'Deployment'):
+        pod_labels = dep['spec']['template']['metadata'].get('labels', {})
+        matches = [
+            p['metadata']['name'] for p in pdbs
+            if p['spec']['selector'].get('matchLabels')
+            and all(pod_labels.get(k) == v for k, v in p['spec']['selector']['matchLabels'].items())
+        ]
+        if len(matches) != 1:
+            failed = True
+            print(f"  ERROR: overlay {path.stem}: Deployment {dep['metadata']['name']} pods match {len(matches)} PDBs {matches}; need exactly 1")
+if failed:
+    sys.exit(1)
+print("  OK: every overlay builds and every Deployment is covered by exactly one PDB")
+PY
+
 echo "==> Validating YAML syntax"
 python3 - <<'PY'
 import pathlib, sys

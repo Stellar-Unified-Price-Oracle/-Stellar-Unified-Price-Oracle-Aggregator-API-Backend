@@ -1,12 +1,12 @@
 # Stellar Unified Price Oracle & Aggregator API
 
-A Soroban-based price oracle aggregator that pulls from **Chainlink**, **Redstone**, **Band Protocol**, and **Reflector**, normalises the data, and exposes it through a single clean API. Any DeFi protocol on Stellar can plug into it for reliable price feeds.
+A Soroban-based price oracle aggregator that pulls from **CryptoCompare** (centralized exchange-data aggregator; formerly mislabelled Chainlink, see #1095), **Redstone**, **Band Protocol**, and **Reflector**, normalises the data, and exposes it through a single clean API. Any DeFi protocol on Stellar can plug into it for reliable price feeds.
 
 ## Architecture
 
 ```
 ┌──────────────┐     ┌──────────────┐     ┌──────────────┐
-│  Chainlink   │────▶│              │     │              │
+│ CryptoCompare│────▶│              │     │              │
 │  Redstone    │────▶│  Aggregator  │────▶│  Soroban     │
 │  Band        │────▶│  Service     │     │  Contract    │
 │  Reflector   │────▶│  (poll+push) │     │  (on-chain)  │
@@ -24,14 +24,14 @@ A Soroban-based price oracle aggregator that pulls from **Chainlink**, **Redston
 | Component | Tech | Description |
 |-----------|------|-------------|
 | **Soroban Contract** (`contracts/price-oracle/`) | Rust | On-chain price storage, admin auth, multi-source submissions, historical queries, multisig governance |
-| **Aggregator** (`services/aggregator/`) | TypeScript/Node | Polls Chainlink, Redstone, Band, and Reflector every 30s, computes the median, pushes results to the Soroban contract, and tracks per-source health |
+| **Aggregator** (`services/aggregator/`) | TypeScript/Node | Polls CryptoCompare, Redstone, Band, and Reflector every 30s, computes the median, pushes results to the Soroban contract, and tracks per-source health |
 | **API** (`api/`) | Express | REST + WebSocket gateway — `GET /prices`, `/prices/:asset`, `/history/:asset`, `/sources`, `/health`, plus authentication, rate limiting, and Prometheus metrics |
 | **WebSocket** | ws | Real-time price streams with per-asset subscription |
 | **Deployment** | Docker / Kubernetes | `docker-compose.yml` for local/dev; `k8s/` manifests (base + overlays, blue-green, HPA, Istio) for cluster deployments; Terraform under `infrastructure/` for cloud resources |
 
 ## Data Flow
 
-1. The **Aggregator** polls each configured oracle source (Chainlink, Redstone, Band, Reflector) on a fixed interval.
+1. The **Aggregator** polls each configured oracle source (CryptoCompare, Redstone, Band, Reflector) on a fixed interval.
 2. Prices are normalized to a common decimal format, and a median is computed across healthy sources.
 3. The aggregated price is submitted on-chain via `submit_price` on the **Soroban Contract**, which persists it and exposes it to on-chain consumers.
 4. The **API** reads current and historical prices (from its own store, kept in sync with the aggregator) and serves them over REST, and pushes live updates to subscribed clients over **WebSocket**.
@@ -54,7 +54,7 @@ A Soroban-based price oracle aggregator that pulls from **Chainlink**, **Redston
 - [`docs/fee-schedule.md`](docs/fee-schedule.md) — billing model, tiered access, and fee collection path
 - [`docs/audit-log-retention.md`](docs/audit-log-retention.md) — audit retention policy and tamper-evident verification steps
 - [`DEPLOY.md`](DEPLOY.md) — step-by-step deploy guide (local, Docker, Soroban contract)
-- [`INTEGRATION_TESTS.md`](INTEGRATION_TESTS.md) — integration test setup and execution
+- [`docs/INTEGRATION_TESTS.md`](docs/INTEGRATION_TESTS.md) — integration test setup and execution
 - [`api/docs/API.md`](api/docs/API.md) — full REST + WebSocket API reference: auth, rate limiting, error codes, request/response examples
 - [`api/docs/`](api/docs) — other API-specific docs: migrations, tracing, security, deprecation policy, TimescaleDB
 - [`docs/adr/`](docs/adr) — Architecture Decision Records

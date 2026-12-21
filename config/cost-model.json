@@ -65,7 +65,11 @@
         "cpuCoresPerReplica": 0.05,
         "memoryGibPerReplica": 0.125,
         "storageGib": 0
-      }
+      },
+      "workloads": [
+        "api-stable",
+        "api-canary"
+      ]
     },
     {
       "name": "aggregator",
@@ -81,7 +85,10 @@
         "cpuCoresPerReplica": 0.075,
         "memoryGibPerReplica": 0.1875,
         "storageGib": 0
-      }
+      },
+      "workloads": [
+        "aggregator"
+      ]
     },
     {
       "name": "timescaledb",
@@ -97,7 +104,10 @@
         "cpuCoresPerReplica": 0.2,
         "memoryGibPerReplica": 0.375,
         "storageGib": 10
-      }
+      },
+      "workloads": [
+        "timescaledb"
+      ]
     }
   ],
   "changelog": [

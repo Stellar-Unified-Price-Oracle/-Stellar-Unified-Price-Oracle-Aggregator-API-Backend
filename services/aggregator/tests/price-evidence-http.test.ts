@@ -4,7 +4,7 @@ import type { Server } from 'node:http';
 import { HealthServer } from '../src/observability/health-server';
 import { PriceAggregator } from '../src/price-aggregation/aggregator';
 
-vi.mock('../src/infrastructure/config', () => ({ config: { stalenessThresholdMs: 60000 } }));
+vi.mock('../src/infrastructure/config', () => ({ config: { stalenessThresholdMs: 60000, hardMaxAgeMs: 900000 } }));
 vi.mock('../src/observability/logger', () => ({ logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn() } }));
 vi.mock('../src/observability/alert-manager', () => ({ alertManager: { emit: vi.fn() } }));
 vi.mock('../src/observability/metrics', () => ({ register: {} }));

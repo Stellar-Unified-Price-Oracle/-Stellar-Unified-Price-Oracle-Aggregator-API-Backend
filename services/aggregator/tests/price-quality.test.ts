@@ -5,7 +5,7 @@ import { loadCorpus, scoreWindow, backtestFreshness, Reference } from '../src/pr
 import { freshnessBudget, isFresh } from '../src/price-quality/freshness';
 import { PriceAggregator } from '../src/price-aggregation/aggregator';
 
-vi.mock('../src/infrastructure/config', () => ({ config: { stalenessThresholdMs: 60000 } }));
+vi.mock('../src/infrastructure/config', () => ({ config: { stalenessThresholdMs: 60000, hardMaxAgeMs: 900000 } }));
 vi.mock('../src/observability/logger', () => ({ logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn() } }));
 vi.mock('../src/observability/alert-manager', () => ({ alertManager: { emit: vi.fn(), checkPrice: vi.fn() } }));
 
@@ -84,7 +84,7 @@ describe('bounded freshness and evidence', () => {
     const bundle = aggregator.getEvidence('BTC')!;
     expect(bundle.result).toEqual(result);
     expect(bundle.quorum).toEqual({ available: 3, contributing: 2, minimum: 1, met: true });
-    expect(bundle.observations[0].normalizedPrice).toBe('1000000');
+    expect(bundle.observations[0].normalizedPrice).toBe('10000000000'); // #1086 canonical 8 dp
     expect(bundle.observations[2]).toMatchObject({ included: false, reasons: ['outside-freshness-policy'] });
     expect(JSON.stringify(bundle)).not.toContain('private');
     const { id, ...content } = bundle;
@@ -92,8 +92,16 @@ describe('bounded freshness and evidence', () => {
     bundle.observations.length = 0;
     expect(aggregator.getEvidence('BTC')!.observations).toHaveLength(3);
     vi.setSystemTime(160000);
-    expect(aggregator.getLatestForAsset('BTC')).toBeNull();
-    expect(aggregator.getEvidence('BTC')).toMatchObject({ result: null, quorum: { contributing: 0, met: false } });
+    // #1088: one freshness path in both modes — the all-stale round is
+    // served explicitly stale with its true observation time and is
+    // blocked from on-chain publication, instead of returning null here
+    // while legacy mode served it stamped with the wall clock.
+    const staleResult = aggregator.getLatestForAsset('BTC')!;
+    expect(staleResult.stale).toBe(true);
+    expect(staleResult.publishable).toBe(false);
+    expect(staleResult.timestamp).toBe(100);
+    expect(aggregator.getEvidence('BTC')).toMatchObject(
+      { fallback: 'stale', decision: { publishable: false }, quorum: { contributing: 2, met: true } });
   });
   it('excludes suspicious sources using breaker keys and rejects suspicious-only bounded decisions', () => {
     vi.useFakeTimers(); vi.setSystemTime(100000);
@@ -101,7 +109,7 @@ describe('bounded freshness and evidence', () => {
     aggregator.updateSourcePrice({ asset: 'BTC', source: 'chainlink', price: 100n, decimals: 0, timestamp: 100, observedAt: 100 });
     aggregator.updateSourcePrice({ asset: 'BTC', source: 'redstone', price: 100n, decimals: 0, timestamp: 100, observedAt: 100 });
     aggregator.updateSourcePrice({ asset: 'BTC', source: 'band', price: 1000n, decimals: 0, timestamp: 100, observedAt: 100 });
-    expect(aggregator.getLatestForAsset('BTC')!.price).toBe('100');
+    expect(aggregator.getLatestForAsset('BTC')!.price).toBe('10000000000'); // #1086: 100 at canonical 8 dp
     expect(aggregator.getEvidence('BTC')!.observations[2]).toMatchObject({ included: false, reasons: ['suspicious'] });
     vi.setSystemTime(125000);
     aggregator.updateSourcePrice({ asset: 'BTC', source: 'band', price: 1000n, decimals: 0, timestamp: 125, observedAt: 125 });
@@ -124,12 +132,19 @@ describe('bounded freshness and evidence', () => {
     aggregator.getLatestForAsset('BTC');
     expect(aggregator.getEvidence('BTC')!.policy.budgetMs).toBe(budget);
   });
-  it('records legacy stale fallback and never fabricates a bundle for unknown assets', () => {
+  it('records legacy stale fallback within the hard max age and evicts beyond it', () => {
     vi.useFakeTimers(); vi.setSystemTime(100000000);
     const aggregator = new PriceAggregator();
     expect(aggregator.getEvidence('unknown')).toBeNull();
-    aggregator.updateSourcePrice({ asset: 'BTC', source: 'chainlink', price: 100n, decimals: 0, timestamp: 1 });
+    // 90s old: past the 60s staleness budget but within the hard maximum
+    // age, so the legacy stale fallback still applies.
+    aggregator.updateSourcePrice({ asset: 'BTC', source: 'chainlink', price: 100n, decimals: 0, timestamp: 99910 });
     expect(aggregator.getLatestForAsset('BTC')!.stale).toBe(true);
     expect(aggregator.getEvidence('BTC')).toMatchObject({ fallback: 'stale', policy: { mode: 'legacy' } });
+    // Far past the hard maximum age the retained price is evicted (#1091)
+    // instead of being published forever.
+    aggregator.updateSourcePrice({ asset: 'BTC', source: 'chainlink', price: 100n, decimals: 0, timestamp: 1 });
+    expect(aggregator.getLatestForAsset('BTC')).toBeNull();
+    expect(aggregator.getSourcePricesForAsset('BTC')).toEqual([]);
   });
 });

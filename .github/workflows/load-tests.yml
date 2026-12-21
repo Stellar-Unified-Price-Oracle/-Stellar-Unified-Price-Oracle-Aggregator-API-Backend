@@ -52,15 +52,15 @@ jobs:
           --health-retries 5
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Setup k6
         uses: grafana/setup-k6-action@v1
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
-          node-version: '20'
+          node-version-file: .nvmrc
           cache: 'npm'
 
       - name: Install dependencies
@@ -107,7 +107,7 @@ jobs:
           node load-tests/compare-baseline.js load-tests/results/summary.json load-tests/results/baseline.json
 
       - name: Upload results
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         if: always()
         with:
           name: k6-results-pr
@@ -135,15 +135,15 @@ jobs:
           --health-retries 5
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Setup k6
         uses: grafana/setup-k6-action@v1
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
-          node-version: '20'
+          node-version-file: .nvmrc
           cache: 'npm'
 
       - name: Install dependencies
@@ -191,7 +191,7 @@ jobs:
           node load-tests/compare-baseline.js load-tests/results/summary.json load-tests/results/baseline.json
 
       - name: Upload results
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         if: always()
         with:
           name: k6-results-full
@@ -204,15 +204,19 @@ jobs:
     if: always() && github.event_name == 'schedule'
     needs: [load-test-full]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+      actions: read
     steps:
-      - uses: actions/github-script@v7
+      - uses: actions/checkout@v6
+
+      - id: details
+        uses: actions/github-script@v8
         env:
-          DRILL_STATUS: ${{ contains(needs.*.result, 'failure') && 'failure' || 'success' }}
           FULL_RESULT: ${{ needs.load-test-full.result }}
         with:
           script: |
-            const status = process.env.DRILL_STATUS;
-            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
             const { data } = await github.rest.actions.listJobsForWorkflowRun({
               owner: context.repo.owner,
               repo: context.repo.repo,
@@ -223,21 +227,16 @@ jobs:
             const k6Ran = data.jobs.some((j) =>
               (j.steps ?? []).some((s) => s.name.startsWith('Run ') && s.name.includes('k6') && ['success', 'failure'].includes(s.conclusion)),
             );
-            const body = [
-              `Workflow: ${context.workflow}`,
-              `Run: ${runUrl}`,
-              `Status: ${status}`,
+            core.setOutput('text', [
               `load-test-full: ${process.env.FULL_RESULT}`,
-              ...(failedSteps.length ? ['', 'Failed step(s):', ...failedSteps.map((s) => `- ${s}`)] : []),
-              '',
+              ...failedSteps.map((s) => `- Failed step: ${s}`),
               k6Ran
-                ? 'Record the achieved p95/p99 latency, error rate and throughput in docs/operations/DRILL_LOG.md.'
-                : 'k6 never ran, so there is nothing to measure: fix the setup failure above and record the outcome in docs/operations/DRILL_LOG.md.',
-            ].join('\n');
-            await github.rest.issues.create({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              title: `[drill] load-tests ${new Date().toISOString().slice(0, 10)}: ${status}`,
-              body,
-              labels: ['drill-outcome', 'operations'],
-            });
+                ? 'k6 ran: see the run summary for p95/p99 latency, error rate and throughput.'
+                : 'k6 never ran: fix the setup failure above; there is nothing to measure.',
+            ].join('\n'));
+
+      - uses: ./.github/actions/record-drill-outcome
+        with:
+          drill: load-tests
+          status: ${{ contains(needs.*.result, 'failure') && 'failure' || 'success' }}
+          details: ${{ steps.details.outputs.text }}

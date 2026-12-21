@@ -203,6 +203,7 @@ export class HealthServer {
           current: {
             healthy: h.healthy,
             uptimePercent: h.uptimePercent,
+            uptimeWindow: h.uptimeWindow,
             consecutiveFailures: h.consecutiveFailures,
           },
           latest: getLatestUptime(name),
@@ -230,6 +231,7 @@ export class HealthServer {
             healthy: h.healthy,
             consecutiveFailures: h.consecutiveFailures,
             uptimePercent: h.uptimePercent,
+            uptimeWindow: h.uptimeWindow,
           })),
           circuitBreakers: snap.circuitBreakerStates
             ? Object.entries(snap.circuitBreakerStates).map(([name, s]) => ({

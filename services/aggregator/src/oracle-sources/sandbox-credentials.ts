@@ -5,7 +5,7 @@ import { z } from 'zod';
 const leaseSchema = z.object({
   version: z.literal(1),
   environment: z.literal('sandbox'),
-  provider: z.literal('chainlink'),
+  provider: z.enum(['cryptocompare', 'chainlink']),
   origin: z.string().url(),
   token: z.string().regex(/^sbx_[a-f0-9]{64}$/),
   issuedAt: z.number().int().nonnegative(),
@@ -28,10 +28,10 @@ export function assertSandboxIsolation(env: NodeJS.ProcessEnv): void {
   const isolated = env.NODE_ENV === 'test' || env.NODE_ENV === 'development' || env.PROVIDER_ENVIRONMENT === 'sandbox';
   if (!isolated) return;
   for (const [key, value] of Object.entries(env)) {
-    if (/^(CHAINLINK|REDSTONE|BAND|REFLECTOR)_API_KEY(?:_|$)/.test(key) && value?.trim()) throw new SandboxCredentialError();
+    if (/^(CRYPTOCOMPARE|CHAINLINK|REDSTONE|BAND|REFLECTOR)_API_KEY(?:_|$)/.test(key) && value?.trim()) throw new SandboxCredentialError();
   }
   for (const key of Object.keys(env)) {
-    if (/^(CHAINLINK|REDSTONE|BAND|REFLECTOR)_BASE_URL(?:_|$)/.test(key) && env[key]) assertSandboxOrigin(env[key]!);
+    if (/^(CRYPTOCOMPARE|CHAINLINK|REDSTONE|BAND|REFLECTOR)_BASE_URL(?:_|$)/.test(key) && env[key]) assertSandboxOrigin(env[key]!);
   }
 }
 
@@ -50,7 +50,7 @@ export function readSandboxLease(file: string, origin: string, now = Date.now())
 export function rotateSandboxLease(file: string, origin: string, ttlMs = 3_600_000, now = Date.now()): SandboxLease {
   if (!Number.isSafeInteger(ttlMs) || ttlMs < 1000 || ttlMs > 86_400_000) throw new SandboxCredentialError();
   const lease: SandboxLease = {
-    version: 1, environment: 'sandbox', provider: 'chainlink', origin: assertSandboxOrigin(origin),
+    version: 1, environment: 'sandbox', provider: 'cryptocompare', origin: assertSandboxOrigin(origin),
     token: `sbx_${randomBytes(32).toString('hex')}`, issuedAt: now, expiresAt: now + ttlMs,
   };
   const temporary = `${file}.${randomBytes(8).toString('hex')}.tmp`;

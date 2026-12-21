@@ -146,7 +146,7 @@ async function testDocumentationExists() {
   const docs = [
     { name: 'HISTORY_GAP_FIXES.md', path: 'docs/HISTORY_GAP_FIXES.md' },
     { name: 'HISTORY_GAP_RUNBOOK.md', path: 'docs/RUNBOOKS/HISTORY_GAP_RUNBOOK.md' },
-    { name: 'HISTORY_GAP_FIXES_SUMMARY.md', path: 'HISTORY_GAP_FIXES_SUMMARY.md' },
+    { name: 'history-backfill-and-gap-detection.md', path: 'docs/runbooks/history-backfill-and-gap-detection.md' },
   ];
 
   for (const doc of docs) {

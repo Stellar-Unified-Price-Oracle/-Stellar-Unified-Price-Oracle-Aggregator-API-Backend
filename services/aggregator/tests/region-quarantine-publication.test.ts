@@ -98,6 +98,16 @@ describe('quarantine gating of contract publication', () => {
     expect(server.sendTransaction).not.toHaveBeenCalled();
   });
 
+  it('never submits below-quorum or stale aggregates on-chain (#1087/#1088)', async () => {
+    const blocked: AggregatedPrice[] = [
+      { ...prices[0], quorumMet: false, publishable: false, publicationBlockers: ['quorum_not_met'] },
+      { ...prices[1], stale: true, publishable: false, publicationBlockers: ['stale_observations'] },
+    ];
+    await publisher.publishAggregated(blocked);
+    expect(server.getAccount).not.toHaveBeenCalled();
+    expect(server.sendTransaction).not.toHaveBeenCalled();
+  });
+
   it('resumes publication automatically after recovery', async () => {
     publisher.setPublishingEnabled(false, 'quarantine');
     await publisher.publishAggregated(prices);

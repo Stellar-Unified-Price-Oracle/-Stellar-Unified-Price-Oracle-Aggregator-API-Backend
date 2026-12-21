@@ -42,13 +42,15 @@ export type DecimalsPolicy =
   | { kind: 'fixed'; value: number };
 
 /**
- * `chainlink` is the only fixed-scale provider: its payload is
+ * `cryptocompare` is the only fixed-scale provider: its payload is
  * `{ USD: { PRICE } }` with no scale field, so 8 dp is part of that endpoint's
  * contract rather than a fallback for a missing field. Every other provider
  * documents `decimals` in its response, so an absent value is a contract
  * change and must fail loudly instead of being papered over with a default.
  */
 export const SOURCE_DECIMALS: Record<OracleSourceName, DecimalsPolicy> = {
+  cryptocompare: { kind: 'fixed', value: 8 },
+  // Legacy alias for stored data/config only (#1095).
   chainlink: { kind: 'fixed', value: 8 },
   redstone: { kind: 'reported' },
   band: { kind: 'reported' },

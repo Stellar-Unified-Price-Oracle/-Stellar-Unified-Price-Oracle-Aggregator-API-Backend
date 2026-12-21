@@ -27,11 +27,13 @@ import {
   contractOutcomeFailureRatio,
   contractOutcomeTotalWindow,
   contractOutcomeFailedWindow,
+  aggregationRoundsBlockedTotal,
 } from '../observability/metrics';
 import { AggregatedPrice } from '../infrastructure/types';
 import { CanaryRollbackGuard, shouldRouteToCanary } from './canary';
 import { SubmissionRetryQueue } from './retry-queue';
 import { MerkleTree, BatchPriceEntry } from '../infrastructure/merkle';
+import { throwIfAborted } from '../infrastructure/abort';
 import { FencingEpochStore, FencingEpochState } from './fencing-epoch';
 
 interface ContractCallLog {
@@ -1181,7 +1183,9 @@ export class ContractPublisher {
     }
   }
 
-  async publishAggregated(prices: AggregatedPrice[]): Promise<void> {
+  async publishAggregated(prices: AggregatedPrice[], options: { signal?: AbortSignal } = {}): Promise<void> {
+    const { signal } = options;
+    throwIfAborted(signal);
     if (!this.publishingEnabled) {
       logger.debug('[Publisher] Skipping contract write: publication is suspended');
       return;
@@ -1195,6 +1199,25 @@ export class ContractPublisher {
       });
       return;
     }
+    // Issues #1087-#1090 — never publish a below-quorum, stale, or
+    // otherwise blocked aggregate on-chain. Such rounds may still be
+    // served by the API with quorumMet/stale flags, but the publisher is
+    // the last line of defence even for aggregates built elsewhere.
+    prices = prices.filter((price) => {
+      const blockers = price.publicationBlockers ?? [];
+      const blocked = price.publishable === false || price.stale || price.quorumMet === false;
+      if (blocked) {
+        const reason = blockers[0] ?? (price.stale ? 'stale_observations' : 'quorum_not_met');
+        aggregationRoundsBlockedTotal.inc({ asset: price.asset, reason });
+        logger.warn('[Publisher] Skipping on-chain submission for blocked aggregate', {
+          asset: price.asset, reason, blockers, stale: price.stale,
+          quorumMet: price.quorumMet, observedAt: price.observedAt ?? null,
+          timestamp: price.timestamp,
+        });
+      }
+      return !blocked;
+    });
+    if (prices.length === 0) return;
     this.resetRoundRpcMetrics();
 
     // Issue #741 — critical price publication is always allowed, but the
@@ -1214,6 +1237,7 @@ export class ContractPublisher {
     for (const price of prices) {
       await this.readPriceSnapshot(price.asset);
     }
+    throwIfAborted(signal);
 
     // Issue #577 — attempt the Merkle batch path first.
     // One submit_batch transaction commits the root; N apply_batch_entry
@@ -1223,7 +1247,8 @@ export class ContractPublisher {
     // Issue #741 — under minimal brownout the batch path is shed entirely and
     // the cheaper per-asset path is used to reduce transaction count.
     if (this.brownout.isAllowed('batch_publication')) {
-      const batchSucceeded = await this.publishViaBatch(prices);
+      const batchSucceeded = await this.publishViaBatch(prices, signal);
+      throwIfAborted(signal);
       if (batchSucceeded) {
         return;
       }
@@ -1234,6 +1259,7 @@ export class ContractPublisher {
     // Fallback: per-asset submit_price (original behaviour).
     logger.warn('[Publisher] Batch path failed or unavailable, falling back to per-asset submission');
     for (const price of prices) {
+      throwIfAborted(signal);
       // Issues #737, #738 — skip feeds owned by another region or mid-transfer.
       const authority = this.checkFeedAuthority(price.asset);
       if (!authority.allowed) {
@@ -1252,7 +1278,7 @@ export class ContractPublisher {
           price.asset,
           BigInt(price.price),
           price.decimals,
-          price.timestamp,
+          price.observedAt ?? price.timestamp,
         );
 
         if (result) {
@@ -1271,7 +1297,7 @@ export class ContractPublisher {
           price.asset,
           BigInt(price.price),
           price.decimals,
-          price.timestamp,
+          price.observedAt ?? price.timestamp,
         );
       }
     }
@@ -1304,7 +1330,7 @@ export class ContractPublisher {
   // by the contract because the root has been pruned. The publisher
   // completes all applies in the same round, so this is not a concern in
   // practice, but the caller must be aware of it for partial-failure cases.
-  private async publishViaBatch(prices: AggregatedPrice[]): Promise<boolean> {
+  private async publishViaBatch(prices: AggregatedPrice[], signal?: AbortSignal): Promise<boolean> {
     if (prices.length === 0) return true;
 
     // Issues #737, #738 — filter out feeds this region is not authorized to
@@ -1323,28 +1349,22 @@ export class ContractPublisher {
         asset: p.asset,
         price: BigInt(p.price),
         decimals: p.decimals,
-        timestamp: p.timestamp,
+        // Observation time, never aggregation wall-clock time (#1090).
+        timestamp: p.observedAt ?? p.timestamp,
         source: this.keypair.publicKey(),
       }));
 
       const batch = MerkleTree.build(entries);
 
-      // Steps 1+3: read this committer's own nonce and submit_batch,
-      // retrying once with a freshly read nonce on mismatch (Issue #1081).
-      let nonce: bigint | null = null;
-      let commitHash: string | null = null;
-      for (let attempt = 0; attempt < 2 && !commitHash; attempt++) {
-        nonce = await this.getBatchNonce();
-        if (nonce === null) {
-          logger.warn('[Publisher/Batch] Could not read batch nonce, skipping batch path');
-          return false;
-        }
-        commitHash = await this.submitBatchRoot(nonce, batch.root, batch.batchSize);
-        if (!commitHash && attempt === 0) {
-          logger.warn('[Publisher/Batch] submit_batch failed, re-reading own nonce and retrying once');
-        }
-      }
-      if (!commitHash || nonce === null) {
+      if (signal?.aborted) return true;
+
+      // Step 3: submit_batch.
+      const commitHash = await this.submitBatchRoot(
+        nonce,
+        batch.root,
+        batch.batchSize,
+      );
+      if (!commitHash) {
         logger.warn('[Publisher/Batch] submit_batch transaction failed, falling back');
         return false;
       }
@@ -1355,6 +1375,7 @@ export class ContractPublisher {
       let applyFees = 0;
       let applyCount = 0;
       for (let i = 0; i < entries.length; i++) {
+        if (signal?.aborted) break;
         const proof = batch.proofs[i];
         const fee = await this.applyBatchEntry(nonce, entries[i], proof);
         if (fee !== null) {

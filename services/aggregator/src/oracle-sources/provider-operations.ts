@@ -65,7 +65,7 @@ export function recordProviderFreshness(price: NormalizedPrice, nowMs = Date.now
 }
 
 export function parseShadowSources(value: string | undefined): Set<string> {
-  return new Set((value ?? '').split(',').map((source) => source.trim().toLowerCase()).filter(Boolean));
+  return new Set((value ?? '').split(',').map((source) => source.trim().toLowerCase()).filter(Boolean).map((s) => (s === 'chainlink' ? 'cryptocompare' : s)));
 }
 
 export function recordShadowObservation(

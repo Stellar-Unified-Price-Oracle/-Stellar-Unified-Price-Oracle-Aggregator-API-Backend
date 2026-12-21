@@ -227,6 +227,12 @@ cd contracts/price-oracle && cargo test
 - `.env`, `node_modules/`, `dist/`, `target/`, `data/`, `logs/`
 - `.terraform/`, `coverage/`, `*.log`
 - `.kiro/`, `.claude/` (AI tool artifacts), and any similar scratch directory
+- `.issue-drafts/` (issue-generation scripts and drafts)
+
+**Root-level docs**: only `README.md`, `AGENTS.md`, `SECURITY.md`, `DEPLOY.md`,
+`CONTRIBUTING.md` and `CHANGELOG.md` may live at the repository root. Put
+everything else under `docs/` (runbooks under `docs/runbooks/`).
+`scripts/check-root-docs.mjs` enforces this in CI.
 
 Note: `.github/workflows/deploy.yml` has **no path filter**, so every push to
 `main` rebuilds and signs both Docker images and auto-deploys to staging when
@@ -250,5 +256,8 @@ Note: `.github/workflows/deploy.yml` has **no path filter**, so every push to
   reflect the provider's own observation time, read `observedAt` (null means the
   provider reported none and the value is only local fetch time)
 - Async/await throughout the Node services
+- The Node.js major lives only in `.nvmrc` (an LTS line, currently 26). Workflows
+  use `setup-node` with `node-version-file: .nvmrc`; the Dockerfiles and k8s
+  `node:` images use the same major. `scripts/check-node-version.mjs` enforces it
 - The Soroban SDK version is pinned exactly; bumping it is a reviewed change
   (see `contracts/price-oracle/SDK_UPGRADE_POLICY.md`)
