@@ -22,9 +22,19 @@
     }
   },
   "tla2tools": {
-    "version": "1.8.0",
-    "url": "https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar",
-    "sha256": "ab4694601923fd5ac06452abbf847c366a5054a3d739552085edd6ed986c29ec",
-    "jar": "tla2tools.jar"
+    "version": "1.7.4",
+    "url": "https://api.github.com/repos/tlaplus/tlaplus/releases/assets/184694200",
+    "sha256": "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88",
+    "jar": "tla2tools.jar",
+    "provenance": {
+      "$comment": "See docs/formal-verification/toolchain-provenance.md. The URL is a GitHub release-asset id: if upstream ever replaces the file, the id stops resolving instead of serving different bytes.",
+      "release": "https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4",
+      "tagCommit": "5a47802b5c391f59ecdd44117981f4ff8c0656ba",
+      "manifestGitRevision": "5a47802b5c391f59ecdd44117981f4ff8c0656ba",
+      "assetId": 184694200,
+      "uploadedAt": "2024-08-08T13:30:39Z",
+      "uploader": "github-actions[bot]",
+      "checkedAt": "2026-12-17"
+    }
   }
 }

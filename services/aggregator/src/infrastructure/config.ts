@@ -149,6 +149,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
       adminSecret: decryptSecret(parsed.ADMIN_SECRET_KEY),
     },
 
+    onchainExporter: {
+      enabled: parsed.ONCHAIN_EXPORTER_ENABLED,
+      pollIntervalMs: parsed.ONCHAIN_EXPORTER_POLL_MS,
+      startLedger: parsed.ONCHAIN_EXPORTER_START_LEDGER,
+    },
+
     canary: {
       failureThreshold: parsed.CANARY_FAILURE_THRESHOLD,
       autoRollback: parsed.CANARY_AUTO_ROLLBACK,

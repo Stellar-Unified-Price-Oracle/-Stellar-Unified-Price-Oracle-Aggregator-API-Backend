@@ -65,9 +65,7 @@ function floatVar(defaultValue: number, min: number, max: number) {
 
 function boolVar(defaultValue: boolean) {
   return z
-    .enum(['true', 'false'], {
-      errorMap: () => ({ message: 'expected "true" or "false"' }),
-    })
+    .enum(['true', 'false'], { error: 'expected "true" or "false"' })
     .optional()
     .transform((value) => (value === undefined ? defaultValue : value === 'true'));
 }
@@ -83,7 +81,7 @@ function isHttpUrl(value: string): boolean {
 
 function urlVar(defaultValue: string) {
   return z
-    .string({ invalid_type_error: 'expected an absolute http(s) URL' })
+    .string({ error: 'expected an absolute http(s) URL' })
     .min(1, 'must not be empty')
     .refine(isHttpUrl, 'expected an absolute http(s) URL')
     .default(defaultValue);
@@ -174,7 +172,7 @@ function normalizeEgressHost(entry: string): string | undefined {
 }
 
 const assetsSchema = z
-  .string({ invalid_type_error: 'expected a comma-separated list of asset symbols' })
+  .string({ error: 'expected a comma-separated list of asset symbols' })
   .optional()
   .transform((raw, ctx) => {
     const segments = raw === undefined ? DEFAULT_WATCHED_ASSETS.split(',') : raw.split(',');
@@ -219,6 +217,10 @@ const envShape = {
     NETWORK_PASSPHRASE: z.string().min(1, 'must not be empty').default('Test SDF Network ; September 2015'),
     ADMIN_SECRET_KEY: z.string().default(''),
 
+    ONCHAIN_EXPORTER_ENABLED: boolVar(true),
+    ONCHAIN_EXPORTER_POLL_MS: intVar(15000, 1000, 600_000),
+    ONCHAIN_EXPORTER_START_LEDGER: intVar(0, 0, 4_294_967_295),
+
     CANARY_FAILURE_THRESHOLD: intVar(3, 1, 100),
     CANARY_AUTO_ROLLBACK: boolVar(true),
     SURGE_LIMITS_ENABLED: boolVar(false),
@@ -240,17 +242,15 @@ const envShape = {
     REFLECTOR_BASE_URL: urlVar('https://api.reflector.xyz'),
 
     WATCHED_ASSETS: assetsSchema,
-    FEED_PRIMARY_REGION: jsonRecordVar(z.record(z.string()), {}),
-    FEED_FAILOVER_REGION: jsonRecordVar(z.record(z.string()), {}),
-    FEED_OWNERSHIP_JSON: jsonRecordVar(z.record(z.object({
+    FEED_PRIMARY_REGION: jsonRecordVar(z.record(z.string(), z.string()), {}),
+    FEED_FAILOVER_REGION: jsonRecordVar(z.record(z.string(), z.string()), {}),
+    FEED_OWNERSHIP_JSON: jsonRecordVar(z.record(z.string(), z.object({
       primary: z.string().optional(),
       failover: z.string().optional(),
     })), {}),
 
     LOG_LEVEL: z
-      .enum(LOG_LEVELS, {
-        errorMap: () => ({ message: `expected one of ${LOG_LEVELS.join(', ')}` }),
-      })
+      .enum(LOG_LEVELS, { error: `expected one of ${LOG_LEVELS.join(', ')}` })
       .default('info'),
 
     REGION_ID: z
@@ -289,9 +289,7 @@ const envShape = {
     REGION_MAX_REPLICATION_LAG_MS: intVar(5000, 1, 600_000),
 
     BROWNOUT_TIER: z
-      .enum(BROWNOUT_TIERS, {
-        errorMap: () => ({ message: `expected one of ${BROWNOUT_TIERS.join(', ')}` }),
-      })
+      .enum(BROWNOUT_TIERS, { error: `expected one of ${BROWNOUT_TIERS.join(', ')}` })
       .default('none'),
     BROWNOUT_MAX_PRICE_AGE_MS: intVar(120000, 1, 86_400_000),
     BROWNOUT_SHED_HISTORY: boolVar(false),
@@ -344,9 +342,7 @@ const envShape = {
     OUTBOUND_REQUEST_TIMEOUT_MS: intVar(10000, 100, 300_000),
 
     DEPLOYMENT_ENVIRONMENT: z
-      .enum(DEPLOYMENT_ENVIRONMENTS, {
-        errorMap: () => ({ message: `expected one of ${DEPLOYMENT_ENVIRONMENTS.join(', ')}` }),
-      })
+      .enum(DEPLOYMENT_ENVIRONMENTS, { error: `expected one of ${DEPLOYMENT_ENVIRONMENTS.join(', ')}` })
       .default('development'),
     EGRESS_ALLOWLIST: commaListSchema(
       'EGRESS_ALLOWLIST',
@@ -354,9 +350,7 @@ const envShape = {
       'expected a hostname, *.wildcard hostname or absolute URL',
     ),
     EGRESS_REDIRECT_POLICY: z
-      .enum(REDIRECT_POLICIES, {
-        errorMap: () => ({ message: `expected one of ${REDIRECT_POLICIES.join(', ')}` }),
-      })
+      .enum(REDIRECT_POLICIES, { error: `expected one of ${REDIRECT_POLICIES.join(', ')}` })
       .default('deny'),
     EGRESS_MAX_REDIRECTS: intVar(0, 0, 10),
     EGRESS_DNS_REVALIDATE: boolVar(true),

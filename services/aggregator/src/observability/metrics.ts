@@ -384,6 +384,22 @@ export const historyFileWriteFailuresTotal = new client.Counter({
   registers: [register],
 });
 
+// A provider that keeps returning the same observation is skipped, not
+// re-stored; a rising rate here means a provider is stuck on one value.
+export const historyDuplicateObservationsSkippedTotal = new client.Counter({
+  name: 'history_duplicate_observations_skipped_total',
+  help: 'Source prices not persisted because (source, asset, observedAt) matched the last persisted entry for that source',
+  labelNames: ['asset', 'source'],
+  registers: [register],
+});
+
+export const historySourceGapsDetectedTotal = new client.Counter({
+  name: 'history_source_gaps_detected_total',
+  help: 'Gaps between consecutive persisted entries of one source for one asset that exceed the gap alert threshold',
+  labelNames: ['asset', 'source'],
+  registers: [register],
+});
+
 // Issue #741 — controlled brownout mode.
 // The current brownout tier (0 = full service, higher = more shedding) so
 // operators can see at a glance which partial-service mode is active.
@@ -456,6 +472,13 @@ export const maintenanceWindowActive = new client.Gauge({
 });
 
 
+export const anomaliesDetectedTotal = new client.Counter({
+  name: 'anomalies_detected_total',
+  help: 'Price anomalies flagged by the anomaly detector, by asset and detection method',
+  labelNames: ['asset', 'method'],
+  registers: [register],
+});
+
 // Issue #707 — provider semantic drift detection metrics
 export const providerDriftDetected = new client.Gauge({
   name: 'provider_drift_detected',
@@ -482,6 +505,79 @@ export const providerDriftReportingLagChangeSeconds = new client.Gauge({
   name: 'provider_drift_reporting_lag_change_seconds',
   help: 'Change in median reporting lag in seconds compared to baseline',
   labelNames: ['asset', 'source', 'baseline_version'],
+  registers: [register],
+});
+
+export const anomaliesDetectedTotal = new client.Counter({
+  name: 'oracle_anomalies_detected_total',
+  help: 'Aggregated prices the anomaly detector flagged, per asset',
+  labelNames: ['asset'],
+  registers: [register],
+});
+
+export const sourceCircuitBreakerOpen = new client.Gauge({
+  name: 'oracle_source_circuit_breaker_open',
+  help: '1 while the per-source circuit breaker is OPEN, 0 when CLOSED or HALF_OPEN',
+  labelNames: ['source'],
+  registers: [register],
+});
+
+export const onchainPriceSubmissionsTotal = new client.Counter({
+  name: 'onchain_price_submissions_total',
+  help: 'price_submitted and batch_entry_applied events emitted by the oracle contract',
+  labelNames: ['asset'],
+  registers: [register],
+});
+
+export const onchainLastSubmissionLedger = new client.Gauge({
+  name: 'onchain_last_submission_ledger',
+  help: 'Ledger of the latest on-chain price submission event per asset',
+  labelNames: ['asset'],
+  registers: [register],
+});
+
+export const onchainGovernanceEventsTotal = new client.Counter({
+  name: 'onchain_governance_events_total',
+  help: 'Governance, admin and configuration events emitted by the oracle contract',
+  labelNames: ['kind'],
+  registers: [register],
+});
+
+export const onchainUpgradeEventsTotal = new client.Counter({
+  name: 'onchain_upgrade_events_total',
+  help: 'Contract WASM upgrades and proxy implementation changes emitted by the oracle contract',
+  labelNames: ['kind', 'from_hash', 'to_hash'],
+  registers: [register],
+});
+
+export const onchainEventsProcessedTotal = new client.Counter({
+  name: 'onchain_events_processed_total',
+  help: 'Contract events processed by the on-chain event exporter',
+  labelNames: ['event_type'],
+  registers: [register],
+});
+
+export const onchainEventDecodeFailuresTotal = new client.Counter({
+  name: 'onchain_event_decode_failures_total',
+  help: 'Contract events the on-chain event exporter could not decode',
+  registers: [register],
+});
+
+export const onchainExporterLedgerLag = new client.Gauge({
+  name: 'onchain_exporter_ledger_lag',
+  help: 'Ledgers between the RPC latest ledger and the last ledger the exporter fully processed',
+  registers: [register],
+});
+
+export const onchainExporterLastSuccessTimestamp = new client.Gauge({
+  name: 'onchain_exporter_last_success_timestamp',
+  help: 'Unix time (seconds) of the last successful getEvents poll',
+  registers: [register],
+});
+
+export const onchainExporterPollErrorsTotal = new client.Counter({
+  name: 'onchain_exporter_poll_errors_total',
+  help: 'getEvents polls that failed',
   registers: [register],
 });
 

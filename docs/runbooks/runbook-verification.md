@@ -40,7 +40,7 @@ Example verification commands and notes (copy into the runbook under a `Verifica
 curl https://<api-host>/api/v1/health | jq '.data'
 
 # Check specific metric in Prometheus (example query)
-# time() - oracle_last_price_update_timestamp_seconds > 120
+# time() - last_price_timestamp_seconds > 120
 
 # Verify contract calls resumed
 kubectl logs -l app=stellar-aggregator | tail -n 50 | grep "submit_price"

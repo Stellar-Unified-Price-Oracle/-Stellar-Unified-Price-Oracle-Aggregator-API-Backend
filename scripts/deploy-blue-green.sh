@@ -159,6 +159,9 @@ info "Patching image tag to ${IMAGE_TAG} in ${GREEN} deployment..."
 TMP_MANIFEST=$(mktemp)
 sed "s|IMAGE_TAG_PLACEHOLDER|${IMAGE_TAG}|g" "$GREEN_MANIFEST" > "$TMP_MANIFEST"
 
+info "Applying PodDisruptionBudget..."
+kubectl_apply -f "${K8S_DIR}/pdb.yaml" -n "$NAMESPACE"
+
 info "Applying ${GREEN} deployment..."
 kubectl_apply -f "$TMP_MANIFEST" -n "$NAMESPACE"
 rm -f "$TMP_MANIFEST"

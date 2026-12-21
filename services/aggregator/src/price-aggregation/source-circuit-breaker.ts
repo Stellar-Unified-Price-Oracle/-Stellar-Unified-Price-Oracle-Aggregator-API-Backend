@@ -1,4 +1,5 @@
 import { logger } from '../observability/logger';
+import { sourceCircuitBreakerOpen } from '../observability/metrics';
 
 export type CBState = 'CLOSED' | 'OPEN' | 'HALF_OPEN';
 
@@ -103,6 +104,7 @@ export class SourceCircuitBreaker {
     if (s.state === 'OPEN') {
       if (now - (s.lastFailureTime ?? 0) >= this.config.cooldownMs) {
         s.state = 'HALF_OPEN';
+        sourceCircuitBreakerOpen.set({ source }, 0);
         s.lastStateChange = now;
         s.halfOpenSuccesses = 0;
         s.inFlight = 0;
@@ -221,6 +223,7 @@ export class SourceCircuitBreaker {
       s.halfOpenSuccesses++;
       if (s.halfOpenSuccesses >= this.config.halfOpenSuccesses) {
         s.state = 'CLOSED';
+        sourceCircuitBreakerOpen.set({ source }, 0);
         s.failures = 0;
         s.lastStateChange = Date.now();
         logger.info(`[circuit-breaker] ${source} recovered HALF_OPEN -> CLOSED`);
@@ -236,11 +239,13 @@ export class SourceCircuitBreaker {
     s.lastFailureTime = Date.now();
     if (s.state === 'HALF_OPEN') {
       s.state = 'OPEN';
+      sourceCircuitBreakerOpen.set({ source }, 1);
       s.lastStateChange = Date.now();
       s.totalTrips++;
       logger.warn(`[circuit-breaker] ${source} tripped HALF_OPEN -> OPEN`);
     } else if (s.state === 'CLOSED' && s.failures >= this.config.failureThreshold) {
       s.state = 'OPEN';
+      sourceCircuitBreakerOpen.set({ source }, 1);
       s.lastStateChange = Date.now();
       s.totalTrips++;
       logger.warn(`[circuit-breaker] ${source} tripped CLOSED -> OPEN (${s.failures} failures)`);

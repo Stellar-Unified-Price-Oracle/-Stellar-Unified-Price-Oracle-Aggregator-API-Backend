@@ -38,6 +38,20 @@ Implemented recommendations:
 - A namespace ResourceQuota caps accidental capacity growth.
 - Budget alerts evaluate the Kubernetes requested-capacity monthly run rate.
 
+## Autoscaling bounds
+
+Read from the HorizontalPodAutoscalers listed in `k8s/base/kustomization.yaml`.
+The modeled run rate above uses the fixed replica counts in the cost model. These
+rows show the requested-capacity cost of each autoscaled workload at its HPA floor
+and ceiling, using the optimized per-replica requests.
+
+| HPA | Target | Service | Min replicas | Max replicas | Monthly at min | Monthly at max |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| aggregator-hpa | aggregator | aggregator | 2 | 5 | $5.75 | $14.37 |
+| api-hpa | api-stable | api | 2 | 6 | $3.83 | $11.50 |
+
+Changing HPA bounds changes this table. Regenerate the report in the same PR.
+
 ## Budget and alerts
 
 The configured production budget is $30.00 per month.
@@ -80,17 +94,17 @@ Cloud billing aggregates disparate infrastructure charges. Attribution is struct
    - **Oracle API Calls:** Quota-tracked calls against oracle provider contracts (`chainlink`, `redstone`, `band`, `reflector`).
 2. **Inferred Categories with Stated Error Bands:**
    Where costs cannot be attributed to a specific pod directly from cloud invoices alone, inferred unit costs carry explicit error bands:
-   - **Network Egress:** $0.09/GiB with $\pm 18\%$ error band (sampled from VPC flow logs and cross-AZ transit).
-   - **Shared K8s Control Plane:** $73.00/month with $\pm 12\%$ error band (allocated proportionally across namespace pod count).
-   - **Disk IOPS Burst:** Baseline IOPS included; burst charges carrying $\pm 15\%$ error band.
+   - **Network Egress:** $0.09/GiB with ±18.0% error band (sampled VPC flow logs and ingress/egress bytes ratio).
+   - **Shared K8s Control Plane:** $73.00/month with ±12.0% error band (allocated by namespace pod count share).
+   - **Disk IOPS Burst:** ±15.0% error band (baseline IOPS included; burst charges estimated from disk metrics).
 
 ### 2. Variance Thresholds & Drift vs. Legitimate Changes
 
 Thresholds defined in `config/cost-model.json`:
-- **Total Monthly Variance:** $15.0\%$
-- **Per-Service Variance:** $20.0\%$
-- **Inferred Category Variance:** $30.0\%$
-- **Runtime Call Cost Tolerance:** $10.0\%$
+- **Total Monthly Variance:** 15.0%
+- **Per-Service Variance:** 20.0%
+- **Inferred Category Variance:** 30.0%
+- **Runtime Call Cost Tolerance:** 10.0%
 
 **Distinguishing Drift from Legitimate Changes:**
 - If variance exceeds a threshold, `reconcile-cost-invoices.mjs` checks `config/cost-model.json`'s `changelog` array.
@@ -100,7 +114,7 @@ Thresholds defined in `config/cost-model.json`:
 ### 3. Runtime Budget Controls Verification
 
 The aggregator's runtime scheduling relies on `oracleApiBudgetUtilization` (`services/aggregator/src/infrastructure/cost-model.ts`).
-- `verifyRuntimeCostModelIntegrity()` validates that runtime rates (`COST_PER_1K_CALLS`) and daily budgets (`DAILY_BUDGET_CALLS`) are within $10\%$ tolerance of `config/cost-model.json`.
+- `verifyRuntimeCostModelIntegrity()` validates that runtime rates (`COST_PER_1K_CALLS`) and daily budgets (`DAILY_BUDGET_CALLS`) are within 10.0% tolerance of `config/cost-model.json`.
 - Discrepancies fire the `oracle_cost_model_drift_percent` gauge and increment `oracle_cost_model_drift_alerts_total`.
 
 ### 4. Model Update Process and Evidence
@@ -111,3 +125,10 @@ To update the cost model:
 3. Append a structured entry to `changelog` in `config/cost-model.json` with date, author, description, and justification.
 4. Run `npm run cost:reconcile -- --check` to verify the updated model against recent provider invoices.
 
+## Keeping this report current
+
+This file is generated; edit `scripts/analyze-infrastructure-costs.mjs` or its
+inputs (`config/cost-model.json`, the HPA manifests in `k8s/base`), never this file.
+Run `npm run cost:analyze` and commit the result. `npm run cost:check` fails CI
+with a diff when the committed report no longer matches its inputs, or when the
+modeled reduction drops below 20%.

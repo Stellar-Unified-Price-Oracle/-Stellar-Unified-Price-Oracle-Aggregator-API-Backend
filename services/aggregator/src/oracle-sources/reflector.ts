@@ -19,10 +19,11 @@ export class ReflectorSource extends BaseSource {
     this.baseUrl = config.sources.reflector.baseUrl;
   }
 
-  async fetchPrice(asset: string): Promise<NormalizedPrice | null> {
+  async fetchPrice(asset: string, signal?: AbortSignal): Promise<NormalizedPrice | null> {
     const symbol = `Crypto.${asset.toUpperCase()}/USD`;
     const response = await httpClient.get<unknown>(`${this.baseUrl}/v1/prices`, {
       params: { asset: symbol },
+      signal,
     });
 
     // Issue #686 — archive the raw provider response (redacted) with a
