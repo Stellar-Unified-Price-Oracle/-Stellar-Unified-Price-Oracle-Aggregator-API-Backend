@@ -8,7 +8,7 @@
 
 ## Symptoms
 
-- `circuit_breaker_state` metric indicates open for a specific component
+- `oracle_source_circuit_breaker_open{source}` is 1 for a specific oracle source
 - Increased request errors or timeouts tied to dependency failures
 - Logs show retries and backoff behavior in dependent service
 
@@ -38,7 +38,7 @@ kubectl logs -l app=stellar-aggregator --tail=200 | grep -i "circuit\|breaker\|t
 
 ## Recovery Verification
 
-- Prometheus: ensure `circuit_breaker_state` for the component returns to closed (value 0)
+- Prometheus: ensure `oracle_source_circuit_breaker_open` for the source returns to 0
 - API health checks return `healthy` and error rates drop below alert threshold
 
 ## Related runbooks

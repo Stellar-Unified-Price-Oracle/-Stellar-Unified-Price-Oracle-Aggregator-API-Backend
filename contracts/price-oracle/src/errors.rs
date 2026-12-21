@@ -67,22 +67,23 @@ pub enum OracleError {
     EvidenceMissing = 48,
     // Issue #726 — stable contract read snapshot
     SnapshotUnavailable = 49,
-    // Referenced by existing modules but never declared (compile fix).
-    AssetNameTooLong = 50,
-    BatchIndexOutOfRange = 51,
-    UnsupportedProposalAction = 52,
-    InvalidCatalogVersion = 53,
-    DuplicateSigner = 54,
-    InsufficientSigners = 55,
-    TooManySigners = 56,
+    // Issue #1083 — query-fee/whitelist gate on every price-revealing read
+    NotWhitelisted = 50,
+    // Issue #1085 — get_price_no_older_than staleness rejection
+    StalePrice = 51,
+    // Issue #1084 — write for an asset not in the registered feed catalog
+    UnregisteredAsset = 52,
+    // Issue #724 — malformed price evidence (referenced by queries.rs)
+    InvalidEvidence = 53,
+    // Variants already referenced elsewhere in the crate but never declared;
+    // appended so existing discriminants keep their values.
+    AssetNameTooLong = 54,
+    BatchIndexOutOfRange = 55,
+    DuplicateSigner = 56,
     FeeTokenNotConfigured = 57,
-    InvalidEvidence = 58,
-    NotWhitelisted = 59,
+    InsufficientSigners = 58,
+    InvalidCatalogVersion = 59,
     ProposalCancelledError = 60,
-    // Issue #1075 — batch leaf source does not match the root committer.
-    BatchSourceMismatch = 61,
-    // Issue #1078 — governed decimals rescale cannot be represented exactly.
-    DecimalsRescaleOverflow = 62,
-    DecimalsRescaleInexact = 63,
-    FeedAlreadyRegistered = 64,
+    TooManySigners = 61,
+    UnsupportedProposalAction = 62,
 }

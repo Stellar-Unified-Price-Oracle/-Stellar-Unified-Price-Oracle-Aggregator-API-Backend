@@ -40,8 +40,8 @@ use crate::types::{
 
 mod admin;
 mod governance;
-mod queries;
-pub(crate) mod submission;
+pub(crate) mod queries;
+mod submission;
 
 // Issue #383 — ABI version of the exported interface.  Bump only for a
 // breaking change to any exported entrypoint's shape (see
@@ -310,18 +310,39 @@ impl PriceOracleContract {
         queries::get_assets(&env)
     }
 
-    pub fn get_price_history(env: Env, asset: String, limit: u32) -> Vec<PriceDataPoint> {
-        queries::get_price_history(&env, &asset, limit)
+    // Issue #1083: history is gated like get_price (caller + Result).
+    pub fn get_price_history(
+        env: Env,
+        caller: Address,
+        asset: String,
+        limit: u32,
+    ) -> Result<Vec<PriceDataPoint>, OracleError> {
+        queries::get_price_history(&env, &caller, &asset, limit)
+    }
+
+    // Issue #1085: recommended consumer read — rejects stale prices.
+    pub fn get_price_no_older_than(
+        env: Env,
+        caller: Address,
+        asset: String,
+        max_age_secs: u64,
+    ) -> Result<Option<AssetPrice>, OracleError> {
+        queries::get_price_no_older_than(&env, &caller, &asset, max_age_secs)
+    }
+
+    pub fn get_policy_version(env: Env) -> u32 {
+        crate::storage::get_policy_version(&env)
     }
 
     // Issue #571 — time-bounded history query.
     pub fn get_price_history_since(
         env: Env,
+        caller: Address,
         asset: String,
         since_timestamp: u64,
         limit: u32,
-    ) -> Vec<PriceDataPoint> {
-        queries::get_price_history_since(&env, &asset, since_timestamp, limit)
+    ) -> Result<Vec<PriceDataPoint>, OracleError> {
+        queries::get_price_history_since(&env, &caller, &asset, since_timestamp, limit)
     }
 
     // Issue #561 — observable whitelist accessor.
@@ -436,48 +457,33 @@ impl PriceOracleContract {
         queries::get_feed_catalog_version(&env)
     }
 
-    // ── Feed catalog decimals (Issue #1078) ────────────────────────────────
+    // ── Issue #1084 — registered-feed catalog ─────────────────────────────
 
-    /// Register a feed with its catalog decimals scale (one-time; later
-    /// changes go through the multisig `UpdateAssetDecimals` proposal,
-    /// which rescales the stored price exactly).
+    /// Register (or deactivate) a feed in the on-chain catalog.
     pub fn register_feed(
         env: Env,
         admin: Address,
         asset: String,
-        decimals: u32,
+        active: bool,
     ) -> Result<(), OracleError> {
-        admin::register_feed(&env, &admin, &asset, decimals)
+        admin::register_feed(&env, &admin, &asset, active)
     }
 
-    pub fn get_feed_decimals(env: Env, asset: String) -> Option<u32> {
-        queries::get_feed_decimals(&env, &asset)
+    pub fn is_feed_registered(env: Env, asset: String) -> bool {
+        crate::storage::is_feed_registered(&env, &asset)
     }
 
-    // ── Per-feed deviation guard (Issue #1077) ─────────────────────────────
-
-    pub fn set_feed_deviation_threshold(
+    /// Turn the unregistered-asset write gate on/off (register live feeds
+    /// first; existing priced assets are grandfathered either way).
+    pub fn set_feed_registry_enforced(
         env: Env,
         admin: Address,
-        asset: String,
-        threshold_bps: Option<u32>,
+        enforced: bool,
     ) -> Result<(), OracleError> {
-        admin::set_feed_deviation_threshold(&env, &admin, &asset, threshold_bps)
+        admin::set_feed_registry_enforced(&env, &admin, enforced)
     }
 
-    pub fn get_feed_deviation_threshold(env: Env, asset: String) -> Option<u32> {
-        queries::get_feed_deviation_threshold(&env, &asset)
-    }
-
-    pub fn set_deviation_max_age(
-        env: Env,
-        admin: Address,
-        max_age_secs: u64,
-    ) -> Result<(), OracleError> {
-        admin::set_deviation_max_age(&env, &admin, max_age_secs)
-    }
-
-    pub fn get_deviation_max_age(env: Env) -> u64 {
-        queries::get_deviation_max_age(&env)
+    pub fn is_feed_registry_enforced(env: Env) -> bool {
+        crate::storage::is_feed_registry_enforced(&env)
     }
 }

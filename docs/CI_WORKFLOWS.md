@@ -16,9 +16,11 @@ workflow file is not listed here, is listed twice, or is missing
   verify or deploy what already landed. Red runs page the owner but do not block
   an unrelated PR.
 - **Scheduled drill** — quarterly/weekly exercise of a recovery or rotation path.
-  Advisory, not a required check. Every scheduled drill opens a durable
-  `drill-outcome` issue and uploads a report artifact; a failure also opens (or
-  updates) the issue so it cannot silently accumulate as a red run.
+  Advisory, not a required check. Every scheduled drill uploads a report
+  artifact and records its outcome with `.github/actions/record-drill-outcome`:
+  a failure comments on the single open `drill-outcome` issue for that drill (or
+  opens it), so it cannot silently accumulate as a red run; a success closes
+  that issue and appends a row to `docs/operations/DRILL_LOG.md`.
 - **Reporting** — automation that collects evidence, files follow-ups, or
   publishes artifacts. Advisory; failures are routed to the owning team.
 
@@ -29,12 +31,12 @@ workflow file is not listed here, is listed twice, or is missing
 | `backup-restore-test.yml` | Scheduled drill | Data platform | Backup and restore rehearsal; records outcome issue + artifact | weekly, manual |
 | `blue-green-deploy.yml` | Post-merge verification | Release engineering | Blue/green deployment path after merge or manual dispatch | push `main`, manual |
 | `chaos-engineering.yml` | Scheduled drill | Reliability | Chaos hypotheses against staging; report artifact | path-filtered PR/push, schedule, manual |
-| `ci.yml` | Blocking gate | CI maintainers | The authoritative PR gate: cost, price correctness, config contracts, aggregator, API, contract verification, fuzz, kustomize, benchmark | PR, push, nightly |
+| `ci.yml` | Blocking gate | CI maintainers | The authoritative PR gate: cost, price correctness, config contracts, aggregator, API, contract verification, fuzz, Prometheus rule tests, kustomize, benchmark | PR, push, nightly |
 | `create-actions-from-postmortem.yml` | Reporting | Incident commander | Turns a postmortem checklist into tracked action issues | issue comment |
 | `dependabot-auto-merge.yml` | Reporting | Repo maintainers | Enables auto-merge for eligible dependency PRs; does not replace `ci.yml` | PR events |
 | `deploy.yml` | Post-merge verification | Release engineering | Builds/signs images and deploys staging; production is manual dispatch | push `main`/`develop`, manual |
 | `disaster-recovery-drill.yml` | Scheduled drill | SRE / DR owner | The single DR pipeline: script validation, recovery tiers, and the regional failover scenario (consolidated from `dr-drill.yml`) | path-filtered PR/push, quarterly, manual |
-| `egress-allowlist.yml` | Blocking gate | Security / platform | Fails PRs that add unapproved egress destinations; nightly drift check | path-filtered PR/push, nightly |
+| `egress-allowlist.yml` | Blocking gate | Security / platform | Generated egress policies must match `config/egress-allowlist.json` and the configured endpoints; nightly check that every allowlisted FQDN resolves | path-filtered PR/push, nightly |
 | `history-gap-detection.yml` | Reporting | Data platform | Detects and reports missing history windows | hourly, manual |
 | `incident-to-postmortem.yml` | Reporting | Incident commander | Opens a postmortem from a labelled incident | issue labelled |
 | `k8s-validation.yml` | Blocking gate | Platform | Validates Kubernetes manifests and chaos manifests on path-filtered PRs | path-filtered PR/push |
@@ -62,10 +64,14 @@ workflow file is not listed here, is listed twice, or is missing
 - Every workflow declares `concurrency` keyed on `${{ github.ref }}` (or the
   resource it deploys). `cancel-in-progress` is true only for pull-request runs,
   so scheduled and manual drills queue instead of cancelling each other.
-- Scheduled drills upload a report artifact (90 days) and open a
-  `drill-outcome` issue with status, run URL, and the achieved RTO/TTR values.
-  The issue is the durable outcome record; see
-  [`docs/operations/DRILL_LOG.md`](./operations/DRILL_LOG.md).
+- Scheduled drills upload a report artifact (90 days) and keep **at most one**
+  open `drill-outcome` issue per drill type, titled `[drill] <drill>: failing`.
+  Later failing runs comment on it with the run link and outcome; extra open
+  issues for the same drill are closed as duplicates. The next successful run
+  closes it. Successful runs never open an issue; they append a row to
+  [`docs/operations/DRILL_LOG.md`](./operations/DRILL_LOG.md) (pushed by
+  `github-actions[bot]`; if branch protection rejects the push the row is
+  printed as a run warning). Logic: `scripts/drill-outcome.mjs`.
 - A red blocking gate is owned by the table owner and must be fixed or the PR
   is not merged. A red post-merge/reporting job opens a follow-up in the owning
   team's queue; it is not ignored because "the other workflow covers it".
@@ -74,8 +80,10 @@ workflow file is not listed here, is listed twice, or is missing
 
 1. Add the file with a `name` and `concurrency` block.
 2. Add one row to the inventory with a classification and owner.
-3. For a scheduled drill, add the outcome-issue step
-   (`actions/github-script` with the `drill-outcome` label).
+3. For a scheduled drill, check out the repo and add
+   `uses: ./.github/actions/record-drill-outcome` with the drill key (register
+   it in `DRILLS` in `scripts/drill-outcome.mjs`), and give that job
+   `contents: write` and `issues: write`.
 4. Run `npm run check:workflows`.
 
 Rollout: merge the inventory and check first; existing workflows are already

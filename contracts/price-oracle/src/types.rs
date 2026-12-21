@@ -19,6 +19,8 @@ pub struct AssetPrice {
     pub price_usd: Option<i128>,
     pub timestamp: u64,
     pub source: Address,
+    /// Issue #1085: number of sources that contributed to *this* value
+    /// (1 for a single-source submission), not the registry size.
     pub num_sources: u32,
     pub is_trusted: bool,
 }
@@ -356,17 +358,12 @@ pub enum DataKey {
     PendingAdmin,
     // Issue #731 — selective pause of individual feeds and write paths
     FeedPaused(String),
-    WritePathPaused(String),
-    // Issue #725 — feed catalog commitment (referenced but never declared)
+    WritePathPaused(Symbol),
+    // Issue #725 — feed catalog commitment (referenced by storage.rs)
     FeedCatalogCommitment,
-    // Issue #1075 — committer + size bound to each batch root
-    BatchMeta(u64),
-    // Issue #1078 — catalog decimals for a registered feed
-    FeedDecimals(String),
-    // Issue #1077 — per-feed deviation threshold override (bps)
-    FeedDeviationThreshold(String),
-    // Issue #1077 — max age (seconds) of a deviation reference price
-    DeviationMaxAgeSecs,
-    // Issue #1077 — armed one-shot deviation rebase for a feed
-    FeedRebasePending(String),
+    // Issue #1084 — per-feed registration flag (active = true). One key per
+    // feed, so registering a feed never grows a single instance-storage Vec.
+    RegisteredFeed(String),
+    // Issue #1084 — when true, writes for unregistered/inactive feeds reject.
+    FeedRegistryEnforced,
 }

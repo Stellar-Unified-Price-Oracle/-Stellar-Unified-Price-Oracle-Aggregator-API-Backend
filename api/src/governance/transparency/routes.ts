@@ -1,5 +1,5 @@
 import { Router, type Request, type Response } from 'express';
-import { z, type ZodType, type ZodTypeDef } from 'zod';
+import { z, type ZodType } from 'zod';
 import { sendErrorResponse } from '../../infrastructure/error';
 import { logger } from '../../observability/logger';
 import {
@@ -66,7 +66,7 @@ const rehearsalArtifactSchema = z
   .passthrough();
 
 function parseQuery<T>(
-  schema: ZodType<T, ZodTypeDef, any>,
+  schema: ZodType<T, any>,
   req: Request,
   res: Response,
 ): T | null {

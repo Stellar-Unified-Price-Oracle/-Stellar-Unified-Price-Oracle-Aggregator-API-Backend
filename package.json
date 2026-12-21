@@ -30,7 +30,9 @@
     "check:env": "node scripts/check-env-contract.mjs",
     "check:routes": "node scripts/check-route-contract.mjs",
     "check:ports": "node scripts/check-port-consistency.mjs",
-    "check:contracts": "npm run check:env && npm run check:routes && npm run check:ports && npm run check:secrets",
+    "check:egress": "node scripts/generate-egress-allowlist.mjs --check",
+    "generate:egress": "node scripts/generate-egress-allowlist.mjs",
+    "check:contracts": "npm run check:env && npm run check:routes && npm run check:ports && npm run check:egress && npm run check:secrets",
     "check:release-windows": "cd api && npm run check:release-windows",
     "rehearsal:governance": "cd api && npm run rehearsal:governance",
     "typecheck:all": "cd packages/types && npx tsc --noEmit && cd ../../packages/vault-client && npx tsc --noEmit && cd ../../services/aggregator && npx tsc --noEmit && cd ../../api && npx tsc --noEmit",
@@ -64,10 +66,12 @@
     "extract:gap-report": "node scripts/extract-gap-report.mjs"
   },
   "devDependencies": {
-    "husky": "^9.1.0"
+    "husky": "^9.1.0",
+    "yaml": "^2.9.1"
   },
   "overrides": {
-    "toml": "^4.2.0",
-    "undici": "^6.28.0"
+    "follow-redirects": "^1.16.2",
+    "toml": "^5.0.1",
+    "undici": "^6.29.1"
   }
 }

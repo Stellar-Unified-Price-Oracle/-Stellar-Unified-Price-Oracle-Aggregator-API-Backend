@@ -41,6 +41,8 @@ export interface ProviderCapabilities {
   supportedAssets: string[];
   /** Expected update interval in milliseconds. */
   updateCadenceMs: number;
+  /** Bounded per-provider asset concurrency for polling (issue #1097). */
+  maxConcurrentFetches?: number;
   precision: Precision;
   historicalAvailability: HistoricalAvailability;
 }
@@ -72,12 +74,14 @@ export class CapabilityRegistry {
   }
 
   getCapabilities(source: OracleSourceName): ProviderCapabilities | undefined {
-    return this.capabilities.get(source);
+    return this.capabilities.get(source === 'chainlink' ? 'cryptocompare' : source);
   }
 
   supportsAsset(source: OracleSourceName, asset: string): boolean {
-    const capabilities = this.capabilities.get(source);
-    if (!capabilities) return false;
+    const capabilities = this.getCapabilities(source);
+    // No registered profile = no negotiated restriction to enforce; only a
+    // known profile that omits the asset rejects the assignment.
+    if (!capabilities) return true;
     return capabilities.supportedAssets.includes(asset);
   }
 
@@ -141,8 +145,11 @@ const WATCHED_ASSETS = ['XLM', 'USDC', 'BTC', 'ETH', 'USDT'];
 
 export const DEFAULT_CAPABILITIES: ProviderCapabilities[] = [
   {
-    source: 'chainlink',
-    dependencyGroup: 'chainlink',
+    source: 'cryptocompare',
+    // Centralized aggregator dependency group under its true identity (#1095):
+    // it must not count as an independent decentralized oracle.
+    dependencyGroup: 'cryptocompare',
+    maxConcurrentFetches: 5,
     supportedAssets: [...WATCHED_ASSETS],
     updateCadenceMs: 10_000,
     precision: DEFAULT_PRECISION,
@@ -153,6 +160,7 @@ export const DEFAULT_CAPABILITIES: ProviderCapabilities[] = [
     dependencyGroup: 'redstone',
     supportedAssets: [...WATCHED_ASSETS],
     updateCadenceMs: 15_000,
+    maxConcurrentFetches: 5,
     precision: DEFAULT_PRECISION,
     historicalAvailability: DEFAULT_HISTORY,
   },
@@ -161,6 +169,7 @@ export const DEFAULT_CAPABILITIES: ProviderCapabilities[] = [
     dependencyGroup: 'band',
     supportedAssets: [...WATCHED_ASSETS],
     updateCadenceMs: 20_000,
+    maxConcurrentFetches: 5,
     precision: DEFAULT_PRECISION,
     historicalAvailability: DEFAULT_HISTORY,
   },
@@ -169,6 +178,7 @@ export const DEFAULT_CAPABILITIES: ProviderCapabilities[] = [
     dependencyGroup: 'reflector',
     supportedAssets: [...WATCHED_ASSETS],
     updateCadenceMs: 12_000,
+    maxConcurrentFetches: 5,
     precision: DEFAULT_PRECISION,
     historicalAvailability: DEFAULT_HISTORY,
   },

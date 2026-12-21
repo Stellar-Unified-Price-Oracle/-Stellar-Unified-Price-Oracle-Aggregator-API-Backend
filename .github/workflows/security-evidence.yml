@@ -22,12 +22,12 @@ jobs:
   collect:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
-          node-version: 20
+          node-version-file: .nvmrc
       - name: Collect evidence
         env:
           PERIOD_START: ${{ inputs.period_start || '' }}
@@ -37,7 +37,7 @@ jobs:
           END="${PERIOD_END:-$(date -u +%F)}"
           mkdir -p evidence
           node scripts/security-evidence/collect.mjs --start "$START" --end "$END" --out evidence/evidence.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: security-control-evidence

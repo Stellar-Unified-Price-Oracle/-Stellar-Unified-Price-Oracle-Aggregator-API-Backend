@@ -523,13 +523,28 @@ pub(crate) fn commit_feed_catalog(
     Ok(())
 }
 
-/// Map a write-path name to a `Symbol` for pause events without panicking on
-/// arbitrary admin-supplied strings (Symbol is capped at 32 chars).
-fn write_path_symbol(env: &Env, path: &String) -> Symbol {
-    for known in ["submit_price", "submit_batch", "apply_batch_entry"] {
-        if *path == String::from_str(env, known) {
-            return Symbol::new(env, known);
-        }
-    }
-    Symbol::new(env, "other")
+// ── Issue #1084 — registered-feed catalog ────────────────────────────────────
+
+pub(crate) fn register_feed(
+    env: &Env,
+    admin: &Address,
+    asset: &String,
+    active: bool,
+) -> Result<(), OracleError> {
+    admin.require_auth();
+    storage::verify_admin(env, admin)?;
+    crate::merkle::validate_string_len(asset)?;
+    storage::set_feed_registered(env, asset, active);
+    Ok(())
+}
+
+pub(crate) fn set_feed_registry_enforced(
+    env: &Env,
+    admin: &Address,
+    enforced: bool,
+) -> Result<(), OracleError> {
+    admin.require_auth();
+    storage::verify_admin(env, admin)?;
+    storage::set_feed_registry_enforced(env, enforced);
+    Ok(())
 }
