@@ -1,5 +1,5 @@
 import client from 'prom-client';
-import { register } from './metrics';
+import { anomaliesDetectedTotal, register } from './metrics';
 import {
   MAX_APPROVED_SOURCES,
   MAX_CURATED_ASSETS,
@@ -136,4 +136,24 @@ export function sanitizeSourceLabel(source: string, allowedSources?: string[]): 
     return 'other';
   }
   return norm;
+}
+
+export const KNOWN_ANOMALY_METHODS: ReadonlySet<string> = new Set(['zscore', 'moving_average', 'volatility']);
+
+export function sanitizeAnomalyMethodLabel(method: string): string {
+  const norm = (method ?? '').trim().toLowerCase();
+  if (KNOWN_ANOMALY_METHODS.has(norm)) return norm;
+  cardinalityViolationsTotal.inc({
+    metric: 'anomalies_detected_total',
+    label: 'method',
+    rejected_value: norm.slice(0, 32),
+  });
+  return 'other';
+}
+
+export function incAnomaly(asset: string, method: string): void {
+  anomaliesDetectedTotal.inc({
+    asset: sanitizeAssetLabel(asset),
+    method: sanitizeAnomalyMethodLabel(method),
+  });
 }

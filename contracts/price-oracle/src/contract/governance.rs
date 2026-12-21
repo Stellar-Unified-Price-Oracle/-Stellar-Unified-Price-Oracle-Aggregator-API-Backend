@@ -12,12 +12,12 @@ use soroban_sdk::{Address, Env, Symbol, Vec};
 use crate::errors::OracleError;
 use crate::events::{
     AdminTransferProposed, AssetDecimalsUpdated, DeviationThresholdSet, FeedCatalogCommitted,
-    GovernanceExecuted, Paused, ProposalApproved, ProposalCancelled, ProposalCreated,
-    ProposalExpired, ReputationReset, SignerAdded, SignerRemoved, SourceAdded, SourceRemoved,
-    StakeTreasurySet, ThresholdSet, Unpaused,
+    FeedRebaseArmed, GovernanceExecuted, MultiSigCancelled, Paused, ProposalApproved,
+    ProposalCancelled, ProposalCreated, ProposalExpired, ReputationReset, SignerAdded,
+    SignerRemoved, SourceAdded, SourceRemoved, StakeTreasurySet, ThresholdSet, Unpaused,
 };
 use crate::storage;
-use crate::types::{MultiSigConfig, MultiSigProposal, ProposalAction};
+use crate::types::{MultiSigConfig, MultiSigProposal, ProposalAction, MAX_SIGNERS, MIN_SIGNERS};
 use crate::utils;
 
 pub(crate) const PROPOSAL_EXPIRY_SECONDS: u64 = 604_800; // 7 days
@@ -44,7 +44,9 @@ pub(crate) fn action_kind(env: &Env, action: &ProposalAction) -> Symbol {
         ProposalAction::UpdateGovernanceConfig(_) => Symbol::new(env, "update_gov_config"),
         ProposalAction::SetStakeTreasury(_) => Symbol::new(env, "set_stake_treasury"),
         ProposalAction::UpdateAssetDecimals(_, _) => Symbol::new(env, "update_decimals"),
+        ProposalAction::RebaseFeed(_) => Symbol::new(env, "rebase_feed"),
         ProposalAction::CommitFeedCatalog(_, _) => Symbol::new(env, "commit_catalog"),
+        ProposalAction::SlashSource(_, _, _) => Symbol::new(env, "slash_source"),
     }
 }
 
@@ -167,46 +169,6 @@ pub(crate) fn approve_proposal(
     Ok(())
 }
 
-pub(crate) fn cancel_proposal(
-    env: &Env,
-    caller: &Address,
-    proposal_id: u32,
-) -> Result<(), OracleError> {
-    caller.require_auth();
-
-    let mut proposal =
-        storage::get_multisig_proposal(env, proposal_id).ok_or(OracleError::ProposalNotFound)?;
-
-    if proposal.executed == 1 {
-        return Err(OracleError::ProposalAlreadyExecuted);
-    }
-    if proposal.executed == 2 {
-        return Err(OracleError::ProposalCancelled);
-    }
-    if proposal.executed == 3 {
-        return Err(OracleError::ProposalExpired);
-    }
-
-    let is_proposer = proposal.proposer == *caller;
-    let is_admin = storage::verify_admin(env, caller).is_ok();
-    if !is_proposer && !is_admin {
-        return Err(OracleError::AdminOnly);
-    }
-
-    proposal.executed = 2; // cancelled
-    storage::set_multisig_proposal(env, &proposal);
-
-    let action_sym = action_kind(env, &proposal.action);
-    ProposalCancelled {
-        caller: caller.clone(),
-        proposal_id,
-        action: action_sym,
-    }
-    .publish(env);
-
-    Ok(())
-}
-
 pub(crate) fn expire_proposal(
     env: &Env,
     caller: &Address,
@@ -305,45 +267,6 @@ pub(crate) fn execute_proposal(
 
 /// Cancel a proposal.  Only the original proposer or any current signer may
 /// cancel.  A cancelled proposal cannot be approved or executed.
-pub(crate) fn cancel_proposal(
-    env: &Env,
-    caller: &Address,
-    proposal_id: u32,
-) -> Result<(), OracleError> {
-    caller.require_auth();
-
-    let config = storage::get_multisig_config(env).ok_or(OracleError::MultiSigNotInitialized)?;
-
-    let mut proposal =
-        storage::get_multisig_proposal(env, proposal_id).ok_or(OracleError::ProposalNotFound)?;
-
-    if proposal.executed == 1 {
-        return Err(OracleError::ProposalAlreadyExecuted);
-    }
-
-    if proposal.cancelled == 1 {
-        return Err(OracleError::ProposalCancelledError);
-    }
-
-    // Must be the proposer or a current signer.
-    let is_proposer = &proposal.proposer == caller;
-    let is_signer = utils::vec_contains_address(&config.signers, caller);
-    if !is_proposer && !is_signer {
-        return Err(OracleError::NotASigner);
-    }
-
-    proposal.cancelled = 1;
-    storage::set_multisig_proposal(env, &proposal);
-
-    MultiSigCancelled {
-        proposal_id,
-        cancelled_by: caller.clone(),
-    }
-    .publish(env);
-
-    Ok(())
-}
-
 pub(crate) fn get_proposal(env: &Env, proposal_id: u32) -> Option<MultiSigProposal> {
     storage::get_multisig_proposal(env, proposal_id)
 }
@@ -420,6 +343,7 @@ fn ensure_action_supported(action: &ProposalAction) -> Result<(), OracleError> {
         | ProposalAction::Unpause
         | ProposalAction::SetStakeTreasury(_)
         | ProposalAction::UpdateAssetDecimals(_, _)
+        | ProposalAction::RebaseFeed(_)
         | ProposalAction::CommitFeedCatalog(_, _) => Ok(()),
         // These are governance-token-path-only variants; reject at proposal
         // creation so they can never silently succeed here.
@@ -490,54 +414,58 @@ pub(crate) fn apply_proposal_action(
         }
         // #562 — validate the resulting config before writing it
         ProposalAction::AddSigner(new_signer) => {
-            if let Some(mut config) = storage::get_multisig_config(env) {
-                if !utils::vec_contains_address(&config.signers, new_signer) {
-                    config.signers.push_back(new_signer.clone());
-                    storage::set_multisig_config(env, &config);
-                    SignerAdded {
-                        signer: new_signer.clone(),
-                    }
-                    .publish(env);
-                }
+            let mut config =
+                storage::get_multisig_config(env).ok_or(OracleError::MultiSigNotInitialized)?;
+            if utils::vec_contains_address(&config.signers, new_signer) {
+                return Err(OracleError::DuplicateSigner);
             }
             if config.signers.len() >= MAX_SIGNERS {
                 return Err(OracleError::TooManySigners);
             }
+            if utils::vec_contains_address(&config.signers, new_signer) {
+                return Err(OracleError::DuplicateSigner);
+            }
             config.signers.push_back(new_signer.clone());
             // threshold remains valid: adding a signer cannot violate threshold <= len
             storage::set_multisig_config(env, &config);
+            SignerAdded {
+                signer: new_signer.clone(),
+            }
+            .publish(env);
         }
         ProposalAction::RemoveSigner(signer_to_remove) => {
-            if let Some(mut config) = storage::get_multisig_config(env) {
-                let mut new_signers: Vec<Address> = Vec::new(env);
-                for i in 0..config.signers.len() {
-                    if let Some(s) = config.signers.get(i) {
-                        if &s != signer_to_remove {
-                            new_signers.push_back(s);
-                        }
+            let mut config =
+                storage::get_multisig_config(env).ok_or(OracleError::MultiSigNotInitialized)?;
+            let mut new_signers: Vec<Address> = Vec::new(env);
+            for i in 0..config.signers.len() {
+                if let Some(s) = config.signers.get(i) {
+                    if &s != signer_to_remove {
+                        new_signers.push_back(s);
                     }
                 }
-                config.signers = new_signers;
-                storage::set_multisig_config(env, &config);
-                SignerRemoved {
-                    signer: signer_to_remove.clone(),
-                }
-                .publish(env);
+            }
+            if new_signers.len() < MIN_SIGNERS || new_signers.len() < config.threshold {
+                return Err(OracleError::InsufficientSigners);
             }
             config.signers = new_signers;
             storage::set_multisig_config(env, &config);
+            SignerRemoved {
+                signer: signer_to_remove.clone(),
+            }
+            .publish(env);
         }
         ProposalAction::SetThreshold(new_threshold) => {
-            if let Some(mut config) = storage::get_multisig_config(env) {
-                config.threshold = *new_threshold;
-                storage::set_multisig_config(env, &config);
-                ThresholdSet {
-                    threshold: *new_threshold,
-                }
-                .publish(env);
+            let mut config =
+                storage::get_multisig_config(env).ok_or(OracleError::MultiSigNotInitialized)?;
+            if *new_threshold == 0 || *new_threshold > config.signers.len() {
+                return Err(OracleError::InvalidThreshold);
             }
             config.threshold = *new_threshold;
             storage::set_multisig_config(env, &config);
+            ThresholdSet {
+                threshold: *new_threshold,
+            }
+            .publish(env);
         }
         ProposalAction::Pause => {
             storage::set_paused(env, true);
@@ -563,20 +491,53 @@ pub(crate) fn apply_proposal_action(
             .publish(env);
         }
         ProposalAction::UpdateAssetDecimals(asset, new_decimals) => {
+            // Issue #1078 — the governed decimals migration: rescale the
+            // stored latest price exactly, move the feed-catalog scale, and
+            // emit the change with old/new values. (Previously this only
+            // relabelled the decimals, silently changing the price's value
+            // by orders of magnitude.)
             if *new_decimals > crate::contract::submission::MAX_DECIMALS {
                 return Err(OracleError::InvalidDecimals);
             }
-            if let Some(mut prev) = storage::get_latest_price(env, asset) {
-                let old_decimals = prev.decimals;
-                prev.decimals = *new_decimals;
-                storage::set_latest_price(env, asset, &prev);
-                AssetDecimalsUpdated {
-                    asset: asset.clone(),
-                    old_decimals,
-                    new_decimals: *new_decimals,
-                }
-                .publish(env);
+            let (old_decimals, old_price, new_price) =
+                match storage::get_latest_price(env, asset) {
+                    Some(mut prev) => {
+                        let old_decimals = prev.decimals;
+                        let old_price = prev.price;
+                        let new_price = crate::contract::submission::rescale_price(
+                            prev.price,
+                            old_decimals,
+                            *new_decimals,
+                        )?;
+                        prev.price = new_price;
+                        prev.decimals = *new_decimals;
+                        storage::set_latest_price(env, asset, &prev);
+                        (old_decimals, old_price, new_price)
+                    }
+                    None => (
+                        storage::get_feed_decimals(env, asset).unwrap_or(*new_decimals),
+                        0,
+                        0,
+                    ),
+                };
+            storage::set_feed_decimals(env, asset, *new_decimals);
+            AssetDecimalsUpdated {
+                asset: asset.clone(),
+                old_decimals,
+                new_decimals: *new_decimals,
+                old_price,
+                new_price,
             }
+            .publish(env);
+        }
+        ProposalAction::RebaseFeed(asset) => {
+            // Issue #1077 — arm the one-shot per-feed deviation rebase.
+            storage::set_feed_rebase_pending(env, asset, true);
+            FeedRebaseArmed {
+                asset: asset.clone(),
+                signer: signer.clone(),
+            }
+            .publish(env);
         }
         ProposalAction::CommitFeedCatalog(version, catalog_hash) => {
             if *version == 0 {
@@ -601,6 +562,10 @@ pub(crate) fn apply_proposal_action(
                 timestamp: env.ledger().timestamp(),
             }
             .publish(env);
+        }
+        // Issue #1080 — the only path that can slash stake.
+        ProposalAction::SlashSource(source, amount, reason) => {
+            crate::contract::submission::execute_slash(env, source, *amount, reason)?;
         }
         // #563 — governance-token-path variants are hard failures here
         ProposalAction::SetAdmin(_)

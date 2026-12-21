@@ -19,13 +19,13 @@ export async function startTestContainers(): Promise<TestContainers> {
 
   logger.info('Starting test containers...');
 
-  const postgres = await new PostgreSqlContainer()
+  const postgres = await new PostgreSqlContainer('postgres:13.3-alpine')
     .withDatabase('stellar_oracle_test')
     .withUsername('oracle')
     .withPassword('oracle')
     .start();
 
-  const redis = await new RedisContainer().start();
+  const redis = await new RedisContainer('redis:7.2').start();
 
   const postgresUrl = postgres.getConnectionUri();
   const redisUrl = `redis://${redis.getHost()}:${redis.getMappedPort(6379)}`;

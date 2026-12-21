@@ -4,7 +4,7 @@
 #
 #   docker build -f services/aggregator/Dockerfile .
 
-FROM node:20-alpine AS builder
+FROM node:26-alpine AS builder
 WORKDIR /app
 
 COPY . .
@@ -12,7 +12,7 @@ RUN npm ci --ignore-scripts \
  && npm run build:packages \
  && npm run build:aggregator
 
-FROM node:20-alpine AS runtime
+FROM node:26-alpine AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
 

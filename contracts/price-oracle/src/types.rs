@@ -1,4 +1,4 @@
-use soroban_sdk::{contracttype, Address, Bytes, BytesN, String, Symbol, Vec};
+use soroban_sdk::{contracttype, Address, Bytes, BytesN, String, Vec};
 
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -19,6 +19,8 @@ pub struct AssetPrice {
     pub price_usd: Option<i128>,
     pub timestamp: u64,
     pub source: Address,
+    /// Issue #1085: number of sources that contributed to *this* value
+    /// (1 for a single-source submission), not the registry size.
     pub num_sources: u32,
     pub is_trusted: bool,
 }
@@ -39,6 +41,17 @@ pub struct BatchPriceEntry {
     pub decimals: u32,
     pub timestamp: u64,
     pub source: Address,
+}
+
+/// Issue #1075 — metadata committed alongside a Merkle batch root.
+/// `committer` is the only source whose prices the batch may publish:
+/// `apply_batch_entry` rejects leaves naming any other source and
+/// re-checks that the committer is still authorized at apply time.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BatchMeta {
+    pub committer: Address,
+    pub size: u32,
 }
 
 #[contracttype]
@@ -194,6 +207,9 @@ pub enum ProposalAction {
     UpdateAssetDecimals(String, u32),
     // Issue #725 — Feed catalog version commitment
     CommitFeedCatalog(u32, BytesN<32>),
+    // Issue #1077 — governed per-feed deviation rebase: the next accepted
+    // submission for this asset bypasses the deviation guard exactly once.
+    RebaseFeed(String),
 }
 
 // Issue #725 — On-chain feed catalog commitment
@@ -283,6 +299,16 @@ pub struct CanaryConfig {
     pub share_bps: u32,
 }
 
+/// Issue #1079 — stake that has been requested for withdrawal and is
+/// waiting out the unbonding period.  The amount remains part of the
+/// source's tracked stake (and remains slashable) until `withdraw_stake`.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UnbondingRequest {
+    pub amount: i128,
+    pub unlock_time: u64,
+}
+
 #[contracttype]
 #[derive(Clone)]
 pub enum DataKey {
@@ -304,12 +330,14 @@ pub enum DataKey {
     DeviationThreshold,
     // Issue #70 — reputation
     SourceReputation(Address),
-    BatchNonce,
-    BatchRoot(u64),
+    // Issue #1081 — batch state is keyed per committer so concurrent
+    // sources never race on a single global nonce.
+    BatchNonce(Address),
+    BatchRoot(Address, u64),
     // Issue #567 — committed entry count per batch (enables leaf_index < batch_size check)
-    BatchSize(u64),
-    BatchAppliedLeaves(u64),
-    BatchPruneWatermark,
+    BatchSize(Address, u64),
+    BatchAppliedLeaves(Address, u64),
+    BatchPruneWatermark(Address),
     QueryFee,
     Whitelist(Address),
     FeeBalance,
@@ -319,6 +347,10 @@ pub enum DataKey {
     StakeTreasury,
     SlashHistory(Address, u32),
     SlashCount(Address),
+    // Issue #1079 — pending unbonding request per source
+    UnbondingStake(Address),
+    PolicyVersion,
+    FeedCatalogCommitment,
     // Issue #67 — multi-sig
     MultiSigConfig,
     ProposalCount,
@@ -343,4 +375,11 @@ pub enum DataKey {
     // Issue #731 — selective pause of individual feeds and write paths
     FeedPaused(String),
     WritePathPaused(Symbol),
+    // Issue #725 — feed catalog commitment (referenced by storage.rs)
+    FeedCatalogCommitment,
+    // Issue #1084 — per-feed registration flag (active = true). One key per
+    // feed, so registering a feed never grows a single instance-storage Vec.
+    RegisteredFeed(String),
+    // Issue #1084 — when true, writes for unregistered/inactive feeds reject.
+    FeedRegistryEnforced,
 }

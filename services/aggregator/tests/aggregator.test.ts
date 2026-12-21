@@ -194,7 +194,11 @@ describe('PriceAggregator', () => {
 
     const result = aggregator.getLatestForAsset('XLM');
     expect(result).not.toBeNull();
-    expect(result!.degradationLevel).toBe('healthy');
+    // #1087: a single contributor is below the minimum quorum of two, so
+    // the round is degraded and not publishable on-chain.
+    expect(result!.degradationLevel).toBe('degraded');
+    expect(result!.quorumMet).toBe(false);
+    expect(result!.publishable).toBe(false);
   });
 
   it('computes correct source count', () => {

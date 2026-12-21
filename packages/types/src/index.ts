@@ -7,7 +7,19 @@
 
 // ── Oracle source identifiers ────────────────────────────────────────────────
 
-export type OracleSourceName = 'chainlink' | 'redstone' | 'band' | 'reflector';
+/**
+ * Canonical source identifiers. The CryptoCompare min-api adapter was
+ * historically mislabelled `chainlink` (issue #1095); `chainlink` remains
+ * only as a legacy alias for stored data/config, never as a name emitted
+ * for new prices, metrics, API responses, or provenance.
+ */
+export type OracleSourceName = 'cryptocompare' | 'redstone' | 'band' | 'reflector' | 'chainlink';
+export type CanonicalOracleSourceName = Exclude<OracleSourceName, 'chainlink'>;
+export const SOURCE_ALIASES: Record<string, CanonicalOracleSourceName> = { chainlink: 'cryptocompare' };
+export function canonicalizeSourceName(source: string): string {
+  const key = source.trim().toLowerCase();
+  return SOURCE_ALIASES[key] ?? key;
+}
 
 export * from './feed-metadata';
 
@@ -55,10 +67,36 @@ export interface AggregatedPrice {
   price: string;
   decimals: number;
   sources: OracleSourceName[];
+  /**
+   * Observation time of the aggregate (Unix seconds): the median
+   * contributor's provider observation time. Never the wall-clock time at
+   * which aggregation ran — that is `computedAt`. When a contributor did
+   * not report an observation time this falls back to the median
+   * contributor timestamp and `ageVerified` is false.
+   */
   timestamp: number;
+  /** Median contributor provider observation time, or null when unverified. */
+  observedAt?: number | null;
+  /** Wall-clock time (Unix seconds) at which the aggregate was computed. */
+  computedAt?: number;
   confidence: number;
   degradationLevel: DegradationLevel;
   stale: boolean;
+  /** Whether the contributing sources met the feed's minimum quorum. */
+  quorumMet?: boolean;
+  quorum?: { available: number; contributing: number; minimum: number; met: boolean };
+  /**
+   * Whether this aggregate may be published on-chain. False for
+   * below-quorum, stale, or otherwise blocked rounds, which may still be
+   * served by the API with their flags set.
+   */
+  publishable?: boolean;
+  /** Machine-readable reasons publication is blocked; empty when publishable. */
+  publicationBlockers?: string[];
+  /** Degraded-mode fallback that produced this aggregate, if any. */
+  fallback?: 'none' | 'stale' | 'suspicious';
+  /** Contributor spread around the median, in basis points. */
+  dispersionBps?: number | null;
   /**
    * True only when every contributing source reported its own observation
    * time, so this price's age was independently verifiable. False means
@@ -71,6 +109,13 @@ export interface AggregatedPrice {
 
 // ── Source health ─────────────────────────────────────────────────────────────
 
+export interface SourceUptimeWindow {
+  size: number;
+  durationMs: number;
+  samples: number;
+  failures: number;
+}
+
 export interface SourceHealthStatus {
   healthy: boolean;
   lastSuccess: number | null;
@@ -79,6 +124,7 @@ export interface SourceHealthStatus {
   totalRequests: number;
   totalFailures: number;
   uptimePercent: number;
+  uptimeWindow?: SourceUptimeWindow;
 }
 
 // ── Contract / Soroban configuration ──────────────────────────────────────────
@@ -102,6 +148,11 @@ export interface ApiPrice {
   confidence?: number;
   degradationLevel?: DegradationLevel;
   stale?: boolean;
+  observedAt?: number | null;
+  computedAt?: number;
+  ageVerified?: boolean;
+  quorumMet?: boolean;
+  publishable?: boolean;
   anomaly?: AnomalyScore;
 }
 

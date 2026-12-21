@@ -152,7 +152,7 @@ export class SourceConformanceSuite {
   }
 
   run(): Map<OracleSourceName, ConformanceReport> {
-    const providers: OracleSourceName[] = ['chainlink', 'redstone', 'band', 'reflector'];
+    const providers: OracleSourceName[] = ['cryptocompare', 'redstone', 'band', 'reflector'];
     const report = new Map<OracleSourceName, ConformanceReport>();
     for (const provider of providers) {
       report.set(provider, this.runForProvider(provider));
@@ -171,11 +171,11 @@ export const conformanceSuite = new SourceConformanceSuite();
  * both the unit fixtures and the conformance suite.
  */
 export const DEFAULT_VECTORS: ConformanceVector[] = [
-  // chainlink
+  // cryptocompare
   {
-    provider: 'chainlink',
-    id: 'chainlink-valid',
-    description: 'valid chainlink price envelope is accepted at 8 decimals',
+    provider: 'cryptocompare',
+    id: 'cryptocompare-valid',
+    description: 'valid cryptocompare price envelope is accepted at 8 decimals',
     payload: { USD: { PRICE: '3987.50' } },
     asset: 'XLM',
     expected: 'ok',
@@ -185,18 +185,18 @@ export const DEFAULT_VECTORS: ConformanceVector[] = [
     blocking: true,
   },
   {
-    provider: 'chainlink',
-    id: 'chainlink-missing-field',
-    description: 'chainlink payload missing USD.PRICE is invalid-payload',
+    provider: 'cryptocompare',
+    id: 'cryptocompare-missing-field',
+    description: 'cryptocompare payload missing USD.PRICE is invalid-payload',
     payload: { USD: {} },
     asset: 'XLM',
     expected: 'invalid-payload',
     blocking: true,
   },
   {
-    provider: 'chainlink',
-    id: 'chainlink-zero-price',
-    description: 'chainlink zero price is invalid-payload',
+    provider: 'cryptocompare',
+    id: 'cryptocompare-zero-price',
+    description: 'cryptocompare zero price is invalid-payload',
     payload: { USD: { PRICE: 0 } },
     asset: 'XLM',
     expected: 'invalid-payload',

@@ -108,7 +108,7 @@ const changeSchema = z.object({
   removals: z.array(z.string()).max(100).default([]),
 });
 
-const sourceAddressesSchema = z.record(z.string().min(1));
+const sourceAddressesSchema = z.record(z.string(), z.string().min(1));
 
 const createProposalSchema = z.object({
   description: z.string().min(1).max(2000),

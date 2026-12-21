@@ -1,0 +1,11 @@
+# Correctness gate for Kubernetes manifests, not a style check: syntax errors
+# and duplicate mapping keys only. A duplicated key (e.g. two metadata.labels
+# blocks) is silently resolved last-wins by most parsers, dropping labels that
+# selectors, NetworkPolicies and Pod Security admission depend on.
+yaml-files:
+  - '*.yaml'
+  - '*.yml'
+rules:
+  key-duplicates:
+    level: error
+    forbid-duplicated-merge-keys: true

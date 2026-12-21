@@ -16,7 +16,9 @@ remaining topics/data per the tables below.
 | `batch_submitted` | `("batch_submitted", source: Address)` | `(nonce: u64, root: Bytes)` | `submit_batch` |
 | `batch_entry_applied` | `("batch_entry_applied", asset: String)` | `(batch_nonce: u64, price: i128)` | `apply_batch_entry` |
 | `source_staked` | `("source_staked", source: Address)` | `amount: i128` | `stake` |
-| `source_slashed` | `("source_slashed", source: Address, reason: String)` | `slashed: i128` | `slash` |
+| `source_slashed` | `("source_slashed", source: Address, reason: String)` | `(slashed: i128, destination: Address)` | multisig `SlashSource` proposal execution (Issue #1080; schema v3) |
+| `unstake_requested` | `("unstake_requested", source: Address)` | `(amount: i128, unlock_time: u64)` | `request_unstake` (Issue #1079) |
+| `stake_withdrawn` | `("stake_withdrawn", source: Address)` | `amount: i128` | `withdraw_stake` (Issue #1079) |
 | `ttl_extended` | `("ttl_extended", asset: String, caller: Address)` | `(previous_ttl: u32, new_ttl: u32)` | `extend_price_history_ttl`, `extend_instance_ttl` |
 
 ## Multi-Sig Governance Lifecycle & Emergency Pause (Issue #564)

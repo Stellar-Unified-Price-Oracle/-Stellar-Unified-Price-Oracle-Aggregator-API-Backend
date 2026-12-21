@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
-import { AggregatedPrice } from '../infrastructure/types';
+import { AggregatedPrice, NormalizedPrice } from '../infrastructure/types';
+import { toScale } from '../price-aggregation/median';
 import { logger } from './logger';
 import { WebSocketServer } from '../infrastructure/ws-server';
 import { resolveEscalationRoute } from './escalation-policy';
@@ -297,19 +298,24 @@ class AlertManager {
    */
   async checkSourceDisagreement(
     asset: string,
-    sourcePrices: { source: string; price: string }[],
-  ): Promise<void> {
+    // NormalizedPrice (price + its own decimals) is required: comparing the
+    // raw scaled integers of sources with different decimals reports a
+    // spread of orders of magnitude for identical quotes (#1092).
+    sourcePrices: NormalizedPrice[],
+  ): Promise<number | null> {
     const threshold = this.config.sourceDisagreementThresholdPercent ?? 5;
-    if (sourcePrices.length < 2) return;
+    if (sourcePrices.length < 2) return null;
 
-    const values = sourcePrices.map((s) => parseFloat(s.price)).filter((v) => Number.isFinite(v));
-    if (values.length < 2) return;
+    const decimals = sourcePrices.reduce((max, p) => Math.max(max, p.decimals), 0);
+    const values = sourcePrices
+      .map((p) => toScale(p, decimals))
+      .filter((v) => v.isFinite() && v.gt(0));
+    if (values.length < 2) return null;
 
-    const min = Math.min(...values);
-    const max = Math.max(...values);
-    if (min <= 0) return;
+    const min = values.reduce((a, b) => (b.lt(a) ? b : a));
+    const max = values.reduce((a, b) => (b.gt(a) ? b : a));
 
-    const deviationPercent = ((max - min) / min) * 100;
+    const deviationPercent = max.minus(min).dividedBy(min).times(100).toNumber();
     if (deviationPercent > threshold) {
       await this.emitAlert({
         timestamp: Math.floor(Date.now() / 1000),
@@ -320,6 +326,7 @@ class AlertManager {
         affectedSources: sourcePrices.map((s) => s.source),
       });
     }
+    return deviationPercent;
   }
 
   async reportSourceBias(asset: string, source: string, estimate: { meanPercent: number; lower95: number; upper95: number; observations: number }): Promise<void> {
