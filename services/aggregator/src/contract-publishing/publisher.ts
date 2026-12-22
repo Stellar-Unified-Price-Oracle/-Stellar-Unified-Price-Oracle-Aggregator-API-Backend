@@ -418,6 +418,30 @@ export class ContractPublisher {
   }
 
   /**
+   * Issue #1103 — adopt the fencing epoch derived from lease acquisition.
+   * The epoch never regresses; queued submissions from an older epoch are
+   * discarded so a deposed leader's retries cannot be replayed.
+   */
+  adoptFencingEpoch(epoch: number, reason = 'lease_acquired'): number {
+    const previous = this.fencingEpoch;
+    const next = Math.max(previous, epoch);
+    this.fencingEpochStore.save({ epoch: next, updatedAt: Date.now(), reason });
+    this.fencingEpoch = next;
+    if (this.retryQueue.getQueueSize() > 0) {
+      this.retryQueue.discardAll(`fencing_epoch_advanced:${previous}->${next}`);
+    }
+    logger.warn('[Publisher] Fencing epoch adopted from leader lease', { previousEpoch: previous, epoch: next, reason });
+    return next;
+  }
+
+  /** Issue #1103 — leadership lost: drop every queued submission. */
+  relinquishLeadership(): void {
+    const discarded = this.retryQueue.getQueueSize();
+    if (discarded > 0) this.retryQueue.discardAll(`leadership_lost:epoch_${this.fencingEpoch}`);
+    logger.warn('[Publisher] Leadership lost; queued submissions fenced', { epoch: this.fencingEpoch, discarded });
+  }
+
+  /**
    * Issue #745 — reject submissions whose epoch is not the current
    * authoritative epoch.  Returns true when the submission may proceed.
    */

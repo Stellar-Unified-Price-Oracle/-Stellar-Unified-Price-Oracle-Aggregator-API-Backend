@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { deprecationNotifier } from '../infrastructure/deprecation-notifier';
+import { keyFingerprint } from '../governance/key-fingerprint';
 
 export interface DeprecationOptions {
   deprecatedOn: string;
@@ -22,7 +23,7 @@ export function deprecate(options: DeprecationOptions) {
       path: req.path,
       method: req.method,
       sunsetOn: options.sunsetOn,
-      apiKeyId: req.apiKey ? req.apiKey.substring(0, 8) : undefined,
+      apiKeyId: req.apiKey ? keyFingerprint(req.apiKey) : undefined,
       timestamp: Date.now(),
     });
 

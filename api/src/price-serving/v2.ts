@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { Router, Request, Response } from 'express';
 import { AssetQuerySchema, HistoryQuerySchema, formatValidationResponse } from './validation';
 import { readAssetPrices, readPriceHistory } from './price-store';
+import { getSourceStates } from './source-state';
 import { estimateRequestCost } from './cost-estimate';
 import type { ApiPrice } from '@stellar-oracle/types';
 import { HybridCache } from './cache';
@@ -426,26 +427,9 @@ router.get('/history/:asset', async (req: Request, res: Response) => {
 });
 
 router.get('/sources', async (_req: Request, res: Response) => {
-  const cacheKey = 'v2:sources:all';
-  const cached = await pricesCache.get(cacheKey);
-  if (cached) {
-    cacheHitTotal.inc();
-    return res.json(v2Ok(cached, true));
-  }
-  cacheMissTotal.inc();
-
-  const data = {
-    sources: [
-      { name: 'CryptoCompare', code: 'cryptocompare', aliases: ['chainlink'], active: true, type: 'off-chain', website: 'https://www.cryptocompare.com' },
-      { name: 'Redstone', active: true, type: 'off-chain', website: 'https://redstone.finance' },
-      { name: 'Band Protocol', active: true, type: 'off-chain', website: 'https://bandprotocol.com' },
-      { name: 'Reflector', active: true, type: 'off-chain', website: 'https://reflector.xyz' },
-    ],
-    consistency: evaluateConsistency('catalog'),
-  };
-
-  await pricesCache.set(cacheKey, data, 'sources');
-  res.json(v2Ok(data));
+  const sources = await getSourceStates();
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(v2Ok({ sources, consistency: evaluateConsistency('live-prices') }));
 });
 
 router.get('/health/live', (_req: Request, res: Response) => {
