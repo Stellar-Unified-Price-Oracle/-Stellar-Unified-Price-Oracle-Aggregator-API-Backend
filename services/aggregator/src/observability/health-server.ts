@@ -205,6 +205,7 @@ export class HealthServer {
             uptimePercent: h.uptimePercent,
             uptimeWindow: h.uptimeWindow,
             consecutiveFailures: h.consecutiveFailures,
+            lastSuccess: h.lastSuccess,
           },
           latest: getLatestUptime(name),
         }));
@@ -230,6 +231,7 @@ export class HealthServer {
             name,
             healthy: h.healthy,
             consecutiveFailures: h.consecutiveFailures,
+            lastSuccess: h.lastSuccess,
             uptimePercent: h.uptimePercent,
             uptimeWindow: h.uptimeWindow,
           })),

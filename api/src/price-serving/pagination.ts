@@ -105,3 +105,49 @@ export function applyOffsetPagination<T>(
     },
   };
 }
+
+export interface KeysetPaginationMeta {
+  type: 'cursor';
+  limit: number;
+  count: number;
+  hasNextPage: boolean;
+  nextCursor: string | null;
+}
+
+export function encodeKeyCursor(key: string): string {
+  return Buffer.from(JSON.stringify({ k: key })).toString('base64url');
+}
+
+export function decodeKeyCursor(cursor: string): string | null {
+  try {
+    const parsed = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf-8'));
+    return typeof parsed?.k === 'string' ? parsed.k : null;
+  } catch {
+    return null;
+  }
+}
+
+export function applyKeysetPagination<T>(
+  items: T[],
+  keyOf: (item: T) => string,
+  limit: number,
+  cursor?: string,
+): { items: T[]; meta: KeysetPaginationMeta } | null {
+  const after = cursor ? decodeKeyCursor(cursor) : null;
+  if (cursor && after === null) return null;
+  const sorted = [...items].sort((a, b) => (keyOf(a) < keyOf(b) ? -1 : keyOf(a) > keyOf(b) ? 1 : 0));
+  const remaining = after === null ? sorted : sorted.filter((i) => keyOf(i) > after);
+  const page = remaining.slice(0, limit);
+  const hasNextPage = remaining.length > limit;
+  const last = page[page.length - 1];
+  return {
+    items: page,
+    meta: {
+      type: 'cursor',
+      limit,
+      count: page.length,
+      hasNextPage,
+      nextCursor: hasNextPage && last ? encodeKeyCursor(keyOf(last)) : null,
+    },
+  };
+}

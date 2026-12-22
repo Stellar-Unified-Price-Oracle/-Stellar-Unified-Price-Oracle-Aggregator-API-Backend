@@ -30,6 +30,7 @@ import type { ProposalAction, ProposalStatus } from './proposal-types';
 import { formatAction } from './proposal-types';
 import { sendErrorResponse } from '../infrastructure/error';
 import { logger } from '../observability/logger';
+import { keyFingerprint } from './key-fingerprint';
 
 const ADMIN_KEY_PREFIX = process.env.ADMIN_KEY_PREFIX || 'admin_';
 const router = Router();
@@ -124,7 +125,7 @@ router.post('/multisig/proposals', async (req: Request, res: Response) => {
     );
 
     auditLog('multisig.proposal_created', {
-      apiKeyPrefix: req.apiKey?.substring(0, 8),
+      apiKeyPrefix: keyFingerprint(req.apiKey),
       details: { proposalId: proposal.id, action: formatAction(action) },
     });
 
@@ -176,7 +177,7 @@ router.post('/multisig/proposals/:id/approve', async (req: Request, res: Respons
     );
 
     auditLog('multisig.proposal_approved', {
-      apiKeyPrefix: req.apiKey?.substring(0, 8),
+      apiKeyPrefix: keyFingerprint(req.apiKey),
       details: { proposalId: id, approvals: proposal.approvals.length },
     });
 
@@ -196,7 +197,7 @@ router.post('/multisig/proposals/:id/execute', async (req: Request, res: Respons
       req.body.caller || callerAddress(req),
       id,
     );        auditLog('multisig.proposal_executed', {
-      apiKeyPrefix: req.apiKey?.substring(0, 8),
+      apiKeyPrefix: keyFingerprint(req.apiKey),
       details: { proposalId: id, action: formatAction(proposal.action) },
     });
 
@@ -243,7 +244,7 @@ router.post('/proposals', async (req: Request, res: Response) => {
     );
 
     auditLog('governance.proposal_created', {
-      apiKeyPrefix: req.apiKey?.substring(0, 8),
+      apiKeyPrefix: keyFingerprint(req.apiKey),
       details: { proposalId: proposal.id, description: description.substring(0, 80) },
     });
 
@@ -302,7 +303,7 @@ router.post('/proposals/:id/vote', async (req: Request, res: Response) => {
     );
 
     auditLog('governance.vote_cast', {
-      apiKeyPrefix: req.apiKey?.substring(0, 8),
+      apiKeyPrefix: keyFingerprint(req.apiKey),
       details: { proposalId: id, support, votesFor: proposal.votesFor, votesAgainst: proposal.votesAgainst },
     });
 
@@ -335,7 +336,7 @@ router.post('/proposals/:id/execute', async (req: Request, res: Response) => {
     const proposal = await proposalService.executeGovernanceProposal(id);
 
     auditLog('governance.proposal_executed', {
-      apiKeyPrefix: req.apiKey?.substring(0, 8),
+      apiKeyPrefix: keyFingerprint(req.apiKey),
       details: { proposalId: id, action: formatAction(proposal.action) },
     });
 
@@ -357,7 +358,7 @@ router.post('/proposals/:id/cancel', async (req: Request, res: Response) => {
     );
 
     auditLog('governance.proposal_cancelled', {
-      apiKeyPrefix: req.apiKey?.substring(0, 8),
+      apiKeyPrefix: keyFingerprint(req.apiKey),
       details: { proposalId: id },
     });
 
@@ -379,7 +380,7 @@ router.post('/proposals/:id/emergency-execute', async (req: Request, res: Respon
     );
 
     auditLog('governance.emergency_execute', {
-      apiKeyPrefix: req.apiKey?.substring(0, 8),
+      apiKeyPrefix: keyFingerprint(req.apiKey),
       details: { proposalId: id, action: formatAction(proposal.action), emergency: true },
     });
 

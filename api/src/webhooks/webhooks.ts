@@ -11,6 +11,7 @@ import {
 import { links, withLinks } from '../price-serving/hypermedia';
 import { sendError } from '../infrastructure/error';
 import { describeUrlRejection } from './ssrf';
+import { keyFingerprint } from '../governance/key-fingerprint';
 
 const router = Router();
 
@@ -43,7 +44,7 @@ const ReplaySchema = z.object({
 });
 
 function keyPrefixOf(req: Request): string {
-  return req.apiKey ? req.apiKey.substring(0, 8) : 'anonymous';
+  return keyFingerprint(req.apiKey) ?? 'anonymous';
 }
 
 function publicView(
