@@ -158,12 +158,8 @@ export class PriceAggregator {
     // the budget, never the rule. Freshness is judged on the provider
     // observation time when reported, otherwise on the contributor
     // timestamp, with `ageVerified` recording which basis was used.
-    const budgetMs = this.freshnessPolicy ? freshnessBudget(this.freshnessPolicy, volatilityBps) : config.stalenessThresholdMs;
-    const validPrices = availablePrices.filter(p => this.freshnessPolicy
-      ? isFresh(p.observedAt, nowMs, budgetMs)
-      : nowMs - p.timestamp * 1000 < budgetMs);
-    const stale = validPrices.length === 0;
-    const activePrices = stale && !this.freshnessPolicy ? availablePrices : validPrices;
+    const budgetMs = this.freshnessBudgetMs(normalized);
+    const validPrices = availablePrices.filter(p => this.isPriceFresh(p, nowMs, budgetMs));
     const suspicious = (p: NormalizedPrice) => this.circuitBreaker.getSourceState(`${p.asset}:${p.source}`)?.suspicious === true;
     const freshTrusted = validPrices.filter(p => !suspicious(p));
 
@@ -281,8 +277,9 @@ export class PriceAggregator {
 
     const degradationLevel = this.computeDegradationLevel(pricesToUse.length, totalSources, stale, quorum.met);
 
-    const medianFloat = parseFloat(median.toString()) / Math.pow(10, decimals);
-    const anomaly = anomalyDetector.detect(normalized, medianFloat) ?? undefined;
+    // Single conversion (#1104): exact decimal shift, then one rounding to float64.
+    const detectorInput = median.shiftedBy(-decimals).toNumber();
+    const anomaly = anomalyDetector.detect(normalized, detectorInput) ?? undefined;
     if (anomaly) anomaliesDetectedTotal.inc({ asset: normalized });
 
     const result: AggregatedPrice = {
@@ -337,10 +334,29 @@ export class PriceAggregator {
   }
 
   getFreshSourcePricesForAsset(asset: string): NormalizedPrice[] {
-    const now = Date.now();
+    const nowMs = Date.now();
+    const budgetMs = this.freshnessBudgetMs(asset);
     return this.getSourcePricesForAsset(asset).filter(
-      (price) => now - price.timestamp * 1000 < config.stalenessThresholdMs,
+      (price) => !this.isSourceCircuitOpen(price.source) && this.isPriceFresh(price, nowMs, budgetMs),
     );
+  }
+
+  /** Freshness budget for an asset: volatility-bounded when the policy is on, legacy otherwise (#1105). */
+  freshnessBudgetMs(asset: string): number {
+    if (!this.freshnessPolicy) return config.stalenessThresholdMs;
+    const volatilityBps = this.previous.get(asset.toUpperCase())?.volatilityBps ?? 0;
+    return freshnessBudget(this.freshnessPolicy, volatilityBps);
+  }
+
+  /**
+   * The single freshness predicate (#1105), shared by aggregation, evidence
+   * capture and the shadow reference set. Judged on the provider observation
+   * time when reported; under the volatility policy an unreported
+   * observation time is never fresh.
+   */
+  isPriceFresh(price: NormalizedPrice, nowMs: number, budgetMs: number): boolean {
+    if (this.freshnessPolicy) return isFresh(price.observedAt, nowMs, budgetMs);
+    return nowMs - (price.observedAt ?? price.timestamp) * 1000 < budgetMs;
   }
 
   private computeDegradationLevel(activeCount: number, totalCount: number, stale: boolean, quorumMet = true): DegradationLevel {

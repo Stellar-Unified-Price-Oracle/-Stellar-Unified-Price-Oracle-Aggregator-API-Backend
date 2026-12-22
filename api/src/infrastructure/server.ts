@@ -10,6 +10,7 @@ import { webhookService } from '../webhooks/webhook-service';
 import { clientIp as trustedClientIp } from '../platform/trusted-proxy';
 import { config } from './config';
 import { WsUpgradeGuard } from './upgrade-guard';
+import { feedCatalogService } from '../feeds/feed-service';
 import {
   wsConnectionsActive,
   wsConnectionsTotal,
@@ -32,6 +33,12 @@ interface PriceUpdatePayload {
   asset?: string;
   price?: number;
   [key: string]: unknown;
+}
+
+export function isCatalogAsset(asset: string): boolean {
+  const norm = asset.toUpperCase();
+  if (config.ws.catalogAssets.includes(norm)) return true;
+  return feedCatalogService.listFeeds().some((f) => f.asset.toUpperCase() === norm);
 }
 
 function nextSeq(): number {
@@ -57,6 +64,7 @@ export class PriceWebSocketServer {
   );
   private replayLimiter = new ReplayRateLimiter(config.ws.replayRateLimit, config.ws.replayRateWindowMs);
   private connectionKeys: Map<WebSocket, string> = new Map();
+  private controlWindows: Map<WebSocket, { start: number; count: number }> = new Map();
   private connectionSeq = 0;
 
   constructor(port: number) {
@@ -104,6 +112,7 @@ export class PriceWebSocketServer {
         this.guard.onDisconnect(ip);
         this.clients.delete(ws);
         this.subscriptions.delete(ws);
+        this.controlWindows.delete(ws);
         this.clientIds.delete(ws);
         this.connectionKeys.delete(ws);
         wsConnectionsActive.dec();
@@ -116,6 +125,7 @@ export class PriceWebSocketServer {
         logger.error('WS error', err);
         this.clients.delete(ws);
         this.subscriptions.delete(ws);
+        this.controlWindows.delete(ws);
         this.clientIds.delete(ws);
         this.connectionKeys.delete(ws);
       });
@@ -149,6 +159,12 @@ export class PriceWebSocketServer {
 
     const m = msg as Record<string, unknown>;
 
+    if ((m.type === ClientMessageType.Subscribe || m.type === ClientMessageType.Unsubscribe) && !this.allowControlMessage(ws)) {
+      ws.send(JSON.stringify({ type: ServerMessageType.Error, code: 'CONTROL_RATE_LIMITED', message: 'Too many subscription control messages' }));
+      wsErrorsTotal.inc();
+      return;
+    }
+
     switch (m.type) {
       case ClientMessageType.Subscribe:
         if (!validateWsAssets(m.assets)) {
@@ -156,8 +172,20 @@ export class PriceWebSocketServer {
           return;
         }
         {
-          const subs = this.subscriptions.get(ws);
-          (m.assets as string[]).forEach((a) => subs?.add(a.toUpperCase()));
+          const subs = this.subscriptions.get(ws) ?? new Set<string>();
+          const requested = (m.assets as string[]).map((a) => a.toUpperCase());
+          const unknown = requested.filter((a) => !isCatalogAsset(a));
+          if (unknown.length > 0) {
+            ws.send(JSON.stringify({ type: ServerMessageType.Error, code: 'UNKNOWN_ASSET', message: 'Unknown assets', assets: unknown }));
+            return;
+          }
+          const added = requested.filter((a) => !subs.has(a));
+          const max = config.ws.maxSubscriptionsPerConnection;
+          if (subs.size + new Set(added).size > max) {
+            ws.send(JSON.stringify({ type: ServerMessageType.Error, code: 'SUBSCRIPTION_LIMIT_EXCEEDED', message: `Subscription limit of ${max} per connection exceeded`, limit: max, current: subs.size }));
+            return;
+          }
+          added.forEach((a) => subs.add(a));
           wsSubscribeEventsTotal.inc({ action: 'subscribe' });
           this.publishSubscriptionGauge(ws);
           ws.send(JSON.stringify({ type: ServerMessageType.Subscribed, assets: m.assets, sequenceId: getSequence() }));
@@ -275,6 +303,17 @@ export class PriceWebSocketServer {
     if (clientId) wsClientMessagesTotal.inc({ client: clientId, result: 'dropped' });
   }
 
+  private allowControlMessage(ws: WebSocket): boolean {
+    const now = Date.now();
+    const win = this.controlWindows.get(ws);
+    if (!win || now - win.start >= config.ws.controlRateWindowMs) {
+      this.controlWindows.set(ws, { start: now, count: 1 });
+      return true;
+    }
+    win.count += 1;
+    return win.count <= config.ws.controlRateLimit;
+  }
+
   private publishSubscriptionGauge(client: WebSocket): void {
     const clientId = this.clientIds.get(client);
     const subs = this.subscriptions.get(client);
@@ -285,6 +324,7 @@ export class PriceWebSocketServer {
     const clientId = this.clientIds.get(client);
     this.clients.delete(client);
     this.subscriptions.delete(client);
+    this.controlWindows.delete(client);
     if (clientId) {
       this.clientIds.delete(client);
       wsClientSubscriptions.remove(clientId);
