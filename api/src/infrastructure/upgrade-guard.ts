@@ -2,7 +2,14 @@ import { logger } from '../observability/logger';
 import { config } from './config';
 import { verifyWsCsrfToken, isCsrfEnabled } from './csrf';
 import { verifyWsSignature } from '../governance/ws-signing';
-import { clientIp as trustedClientIp } from '../platform/trusted-proxy';
+import { extractApiKey } from '../governance/auth';
+import {
+  WsGuardCore,
+  type VerifyClientCallback,
+  type VerifyClientInfo,
+  type WsGuardConfig,
+} from '@stellar-oracle/ws-guard';
+import { wsUpgradeRejectionsTotal } from '../observability/metrics';
 
 /**
  * Validates WebSocket upgrade requests before a connection is accepted
@@ -89,7 +96,7 @@ export class WsUpgradeGuard {
   private checkCsrf(req: import('http').IncomingMessage): boolean {
     if (!isCsrfEnabled()) return true;
     const token = this.queryParam(req, 'token');
-    return verifyWsCsrfToken(token);
+    return verifyWsCsrfToken(token, { apiKey: extractApiKey(req), origin: req.headers.origin });
   }
 
   onConnect(ip: string): void {
@@ -116,8 +123,16 @@ export class WsUpgradeGuard {
     return this.core.getConnectionCount(ip) < config.ws.maxConcurrentConnectionsPerIp;
   }
 
-  private clientIp(req: IncomingMessage): string {
-    return trustedClientIp(req);
+  private deny(
+    ip: string,
+    origin: string | undefined,
+    reason: string,
+    code: number,
+    message: string,
+  ): void {
+    this.core.reject({ reason, code, message, clientIp: ip, origin });
+    wsUpgradeRejectionsTotal.inc({ service: SERVICE_LABEL, reason });
+    logger.warn('WS upgrade rejected', { ip, origin: origin || '(none)', reason });
   }
 
   private queryParam(req: import('http').IncomingMessage, key: string): string | undefined {

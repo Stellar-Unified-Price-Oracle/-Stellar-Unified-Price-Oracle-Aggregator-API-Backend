@@ -462,3 +462,10 @@ export function metricsHandler(_req: Request, res: Response): void {
 }
 
 export { register };
+
+export const wsUpgradeRejectionsTotal = new client.Counter({
+  name: 'ws_upgrade_rejections_total',
+  help: 'WebSocket upgrade rejections by reason (rate-limit, origin, csrf, hmac, ...)',
+  labelNames: ['service', 'reason'],
+  registers: [register],
+});

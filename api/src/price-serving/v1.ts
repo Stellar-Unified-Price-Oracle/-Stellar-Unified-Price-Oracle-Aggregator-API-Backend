@@ -20,6 +20,7 @@ import { conditionalCache } from './conditional-cache';
 import { eventBus } from '../domain-events';
 import complianceRoutes from '../governance/compliance';
 import { apiKeyManager } from '../governance/api-key-manager';
+import { authMiddleware } from '../governance/auth';
 import { issueWsCsrfToken, isCsrfEnabled } from '../infrastructure/csrf';
 import { config } from '../infrastructure/config';
 import { ok, okCached, fail } from '../infrastructure/response';
@@ -66,7 +67,7 @@ router.get('/', (_req: Request, res: Response) => {
   });
 });
 
-router.get('/ws-token', (_req: Request, res: Response) => {
+router.get('/ws-token', authMiddleware, (req: Request, res: Response) => {
   if (!isCsrfEnabled()) {
     return res.status(503).json(
       fail({ code: 'WS_CSRF_DISABLED', message: 'WebSocket CSRF tokens are not enabled' }),
@@ -74,9 +75,10 @@ router.get('/ws-token', (_req: Request, res: Response) => {
   }
 
   const issuedAt = Date.now();
+  res.set('Cache-Control', 'no-store');
   res.json(
     ok({
-      token: issueWsCsrfToken(),
+      token: issueWsCsrfToken({ apiKey: req.apiKey ?? null, origin: req.headers.origin }),
       tokenType: 'Bearer',
       expiresInMs: config.ws.csrfTtlMs,
       expiresAt: new Date(issuedAt + config.ws.csrfTtlMs).toISOString(),

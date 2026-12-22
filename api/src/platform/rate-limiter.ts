@@ -2,7 +2,9 @@ import { NextFunction, Request, Response } from 'express';
 import Redis from 'ioredis';
 import { monitorEventLoopDelay } from 'perf_hooks';
 import { config } from '../infrastructure/config';
-import { trustedHeader } from './trusted-proxy';
+import { logger } from '../observability/logger';
+import { endpointTemplate } from './endpoint-template';
+import { clientIp, isTrustedProxyAddress, trustedHeader } from './trusted-proxy';
 import {
   rateLimitCounterSize,
   rateLimitDecisionsTotal,
@@ -191,9 +193,20 @@ function setBlockCache(cacheKey: string, now: number, decision: Decision): void 
   blockCache.set(cacheKey, { expires: now + BLOCK_CACHE_TTL_MS, decision });
 }
 
-async function evaluate(req: Request): Promise<Decision> {
-  const ip = req.ip || req.socket.remoteAddress || 'unknown';
-  const endpoint = `${req.method}:${req.route?.path || req.path}`;
+const PROXY_KEY_WARN_INTERVAL_MS = 60_000;
+let lastProxyKeyWarning = 0;
+
+/** A proxy address as the `ip` key means every client behind it shares one budget. */
+function warnIfProxyKey(ip: string, now: number): void {
+  if (now - lastProxyKeyWarning < PROXY_KEY_WARN_INTERVAL_MS || !isTrustedProxyAddress(ip)) return;
+  lastProxyKeyWarning = now;
+  logger.warn('Rate limiter ip key is a configured proxy address; check that the proxy sets X-Forwarded-For', { ip });
+}
+
+async function evaluate(req: Request, endpoint: string): Promise<Decision> {
+  const now = Date.now();
+  const ip = clientIp(req);
+  warnIfProxyKey(ip, now);
   const keys: Array<[Layer, string]> = [
     ['global', 'global'],
     ['ip', `ip:${ip}`],
@@ -228,7 +241,7 @@ async function evaluate(req: Request): Promise<Decision> {
     }
     governing = stricter(governing, decision);
   }
-  return governing as Decision;
+  return strictest as Decision;
 }
 
 /** Bounded endpoint label: the matched route template, never the raw path. */
@@ -238,7 +251,8 @@ function endpointLabel(req: Request): string {
 
 export async function distributedRateLimiter(req: Request, res: Response, next: NextFunction): Promise<void> {
   if (req.path === '/metrics') return next();
-  const decision = await evaluate(req);
+  const endpoint = endpointTemplate(req);
+  const decision = await evaluate(req, endpoint);
   res.set('X-RateLimit-Limit', String(decision.limit));
   res.set('X-RateLimit-Remaining', String(decision.remaining));
   res.set('X-RateLimit-Reset', String(decision.reset));

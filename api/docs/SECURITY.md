@@ -226,7 +226,9 @@ Controls:
   sliding window (`WS_RATE_LIMIT_MAX` / `WS_RATE_LIMIT_WINDOW_MS`).
 - **CSRF tokens (API)** — when `WS_CSRF_SECRET` is set, clients must obtain a
   short-lived token from `GET /api/v1/ws-token` and present it as `?token=<token>`
-  on the WebSocket URL. Tokens are HMAC-signed and time-bound.
+  on the WebSocket URL. The endpoint requires an API key. Tokens are
+  HMAC-signed, time-bound, single-use (tracked per replica), and valid only for
+  an upgrade with the same API key and `Origin` as the issuing request.
 - **HMAC signing (API)** — when `WS_HMAC_SECRET` is set, clients must sign the
   upgrade URL with `?ts=<epoch_ms>&nonce=<unique-id>&sig=<hex-hmac>`.
   Verification runs before the WebSocket upgrade is accepted.
@@ -248,8 +250,13 @@ WS_HMAC_SECRET=<random-secret>     # enables signed WS upgrades when set
 Client flow with CSRF enabled:
 
 ```js
-const { data } = await fetch('/api/v1/ws-token').then((r) => r.json());
-const ws = new WebSocket(`wss://host:3001/?token=${data.token}`);
+const { data } = await fetch('https://host/api/v1/ws-token', {
+  headers: { 'X-Api-Key': apiKey },
+}).then((r) => r.json());
+// `ws` package: the upgrade must carry the same key the token was issued to.
+const ws = new WebSocket(`wss://host:3001/?token=${data.token}`, {
+  headers: { 'X-Api-Key': apiKey },
+});
 ```
 
 Client flow with HMAC enabled:
