@@ -8,8 +8,10 @@ export const PAGINATION_DEFAULTS = {
 // ── Cursor helpers (time-series / history) ────────────────────────────────────
 
 export interface CursorPayload {
-  ts: number;   // Unix timestamp (seconds) of the last item in the previous page
-  dir: 'asc';  // only ascending supported for history
+  v: 2;
+  ts: number;
+  n: number;
+  dir: 'asc';
 }
 
 export function encodeCursor(payload: CursorPayload): string {
@@ -20,7 +22,15 @@ export function decodeCursor(cursor: string): CursorPayload | null {
   try {
     const raw = Buffer.from(cursor, 'base64url').toString('utf-8');
     const parsed = JSON.parse(raw);
-    if (typeof parsed.ts === 'number' && parsed.dir === 'asc') return parsed as CursorPayload;
+    if (
+      parsed?.v === 2 &&
+      Number.isInteger(parsed.ts) &&
+      Number.isInteger(parsed.n) &&
+      parsed.n >= 0 &&
+      parsed.dir === 'asc'
+    ) {
+      return parsed as CursorPayload;
+    }
     return null;
   } catch {
     return null;
@@ -41,14 +51,18 @@ export function buildCursorMeta<T extends { timestamp: number }>(
   items: T[],
   limit: number,
   timestampField: keyof T = 'timestamp',
+  previous: CursorPayload | null = null,
 ): CursorPaginationMeta {
   const hasNextPage = items.length > limit;
   const pageItems = hasNextPage ? items.slice(0, limit) : items;
   const lastItem = pageItems[pageItems.length - 1];
-  const nextCursor =
-    hasNextPage && lastItem
-      ? encodeCursor({ ts: lastItem[timestampField] as number, dir: 'asc' })
-      : null;
+  let nextCursor: string | null = null;
+  if (hasNextPage && lastItem) {
+    const ts = lastItem[timestampField] as number;
+    const n = pageItems.filter((item) => item[timestampField] === ts).length;
+    const prior = previous && previous.ts === ts ? previous.n : 0;
+    nextCursor = encodeCursor({ v: 2, ts, n: n + prior, dir: 'asc' });
+  }
 
   return { type: 'cursor', limit, count: pageItems.length, hasNextPage, nextCursor };
 }
@@ -88,6 +102,52 @@ export function applyOffsetPagination<T>(
       totalPages,
       hasNextPage: totalPages > 0 && safePage < totalPages,
       hasPrevPage: totalPages > 0 && safePage > 1,
+    },
+  };
+}
+
+export interface KeysetPaginationMeta {
+  type: 'cursor';
+  limit: number;
+  count: number;
+  hasNextPage: boolean;
+  nextCursor: string | null;
+}
+
+export function encodeKeyCursor(key: string): string {
+  return Buffer.from(JSON.stringify({ k: key })).toString('base64url');
+}
+
+export function decodeKeyCursor(cursor: string): string | null {
+  try {
+    const parsed = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf-8'));
+    return typeof parsed?.k === 'string' ? parsed.k : null;
+  } catch {
+    return null;
+  }
+}
+
+export function applyKeysetPagination<T>(
+  items: T[],
+  keyOf: (item: T) => string,
+  limit: number,
+  cursor?: string,
+): { items: T[]; meta: KeysetPaginationMeta } | null {
+  const after = cursor ? decodeKeyCursor(cursor) : null;
+  if (cursor && after === null) return null;
+  const sorted = [...items].sort((a, b) => (keyOf(a) < keyOf(b) ? -1 : keyOf(a) > keyOf(b) ? 1 : 0));
+  const remaining = after === null ? sorted : sorted.filter((i) => keyOf(i) > after);
+  const page = remaining.slice(0, limit);
+  const hasNextPage = remaining.length > limit;
+  const last = page[page.length - 1];
+  return {
+    items: page,
+    meta: {
+      type: 'cursor',
+      limit,
+      count: page.length,
+      hasNextPage,
+      nextCursor: hasNextPage && last ? encodeKeyCursor(keyOf(last)) : null,
     },
   };
 }

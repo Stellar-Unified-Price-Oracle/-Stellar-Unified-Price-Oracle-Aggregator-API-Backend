@@ -1,3 +1,4 @@
+import type { StoredAggregate } from './aggregated-store';
 import { Pool, PoolClient } from 'pg';
 import { Logger } from 'winston';
 import { config } from '../infrastructure/config';
@@ -72,11 +73,25 @@ export class DatabaseClient {
       CREATE UNIQUE INDEX IF NOT EXISTS uq_price_history_asset_source_ts
         ON price_history(asset, source, timestamp);
 
-      CREATE TABLE IF NOT EXISTS price_aggregates (
-        asset VARCHAR(56) PRIMARY KEY,
+      CREATE TABLE IF NOT EXISTS aggregated_prices (
+        asset VARCHAR(50) NOT NULL,
+        price VARCHAR(255) NOT NULL,
+        decimals INTEGER NOT NULL,
+        sources TEXT[] NOT NULL,
+        timestamp BIGINT NOT NULL,
+        observed_at BIGINT,
         computed_at BIGINT NOT NULL,
-        payload JSONB NOT NULL
+        confidence DOUBLE PRECISION NOT NULL,
+        degradation_level VARCHAR(20) NOT NULL,
+        stale BOOLEAN NOT NULL,
+        quorum_met BOOLEAN,
+        quorum JSONB,
+        publishable BOOLEAN,
+        PRIMARY KEY (asset, computed_at)
       );
+
+      CREATE INDEX IF NOT EXISTS idx_aggregated_prices_asset_computed
+        ON aggregated_prices(asset, computed_at DESC);
     `);
   }
 
@@ -101,8 +116,18 @@ export class DatabaseClient {
         [config.database.chunkIntervalSeconds],
       );
 
+      await client.query(
+        `SELECT create_hypertable(
+           'aggregated_prices', 'computed_at',
+           chunk_time_interval => $1,
+           if_not_exists => TRUE,
+           migrate_data => TRUE
+         )`,
+        [config.database.chunkIntervalSeconds],
+      );
+
       this.timescaleEnabled = true;
-      this.logger.info('TimescaleDB hypertable enabled on price_history');
+      this.logger.info('TimescaleDB hypertables enabled on price_history and aggregated_prices');
 
       if (config.database.retentionDays > 0) {
         const retentionSeconds = config.database.retentionDays * 24 * 60 * 60;
@@ -124,6 +149,22 @@ export class DatabaseClient {
 
   isTimescaleEnabled(): boolean {
     return this.timescaleEnabled;
+  }
+
+  /** Issue #1106 — persist one round's aggregate per asset. */
+  async appendAggregatedPrices(prices: StoredAggregate[]): Promise<void> {
+    if (!this.initialized) throw new Error('Database not initialized');
+    for (const p of prices) {
+      await this.pool.query(
+        `INSERT INTO aggregated_prices (asset, price, decimals, sources, timestamp, observed_at, computed_at,
+           confidence, degradation_level, stale, quorum_met, quorum, publishable)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+         ON CONFLICT (asset, computed_at) DO NOTHING`,
+        [p.asset, p.price, p.decimals, p.sources, p.timestamp, p.observedAt,
+          p.computedAt ?? Math.floor(Date.now() / 1000), p.confidence, p.degradationLevel, p.stale,
+          p.quorumMet, p.quorum ? JSON.stringify(p.quorum) : null, p.publishable],
+      );
+    }
   }
 
   async appendHistoricalPrice(

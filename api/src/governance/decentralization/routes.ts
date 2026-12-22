@@ -45,7 +45,7 @@ import {
   type RemediationStatus,
 } from './types';
 import type { ProposalAction, ProposalStatus } from '../proposal-types';
-import { callerIdentity } from '../tenant';
+import { keyFingerprint } from '../key-fingerprint';
 
 const router = Router();
 const ADMIN_KEY_PREFIX = process.env.ADMIN_KEY_PREFIX || 'admin_';
@@ -313,7 +313,7 @@ router.put('/signers', (req: Request, res: Response) => {
     };
     setSignerRoster(body.signers, policy);
     auditLog('governance.signer_roster_updated', {
-      ...callerIdentity(req),
+      apiKeyPrefix: keyFingerprint(req.apiKey),
       details: { signers: body.signers.length },
     });
     res.json({ success: true, data: evaluateSignerIndependence(body.signers, policy) });
@@ -363,7 +363,7 @@ router.post('/stage-gates/snapshots', (req: Request, res: Response) => {
       body.capturedAt,
     );
     auditLog('governance.concentration_snapshot_recorded', {
-      ...callerIdentity(req),
+      apiKeyPrefix: keyFingerprint(req.apiKey),
       details: {
         snapshotId: report.snapshotId,
         achievedStage: report.achievedStage,
@@ -396,7 +396,7 @@ router.post('/stage-gates/transition', (req: Request, res: Response) => {
   try {
     const report = transitionStage(body.stage);
     auditLog('governance.stage_transition', {
-      ...callerIdentity(req),
+      apiKeyPrefix: keyFingerprint(req.apiKey),
       details: { stage: body.stage },
     });
     res.json({ success: true, data: report });
@@ -429,7 +429,7 @@ router.post('/execution-audit', (req: Request, res: Response) => {
     });
     publishReconciliationReport(report);
     auditLog('governance.execution_reconciled', {
-      ...callerIdentity(req),
+      apiKeyPrefix: keyFingerprint(req.apiKey),
       details: {
         reportId: report.id,
         discrepancies: report.discrepancies.length,
@@ -510,7 +510,7 @@ router.post('/execution-audit/:reportId/remediation', (req: Request, res: Respon
     refreshReconciliationMetrics(report);
 
     auditLog('governance.remediation_updated', {
-      ...callerIdentity(req),
+      apiKeyPrefix: keyFingerprint(req.apiKey),
       details: { reportId: report.id, key: body.key, status: body.status },
     });
 
@@ -532,7 +532,7 @@ router.post('/grants', (req: Request, res: Response) => {
       status: body.status as GrantStatus | undefined,
     });
     auditLog('governance.grant_registered', {
-      ...callerIdentity(req),
+      apiKeyPrefix: keyFingerprint(req.apiKey),
       details: { grantId: grant.id, objectives: grant.objectives.length },
     });
     res.status(201).json({ success: true, data: buildGrantStatusReport(grant) });
@@ -572,7 +572,7 @@ router.post('/grants/:grantId/milestones/:milestoneId/evidence', (req: Request, 
   try {
     const grant = submitMilestoneEvidence(req.params.grantId, req.params.milestoneId, body);
     auditLog('governance.grant_evidence_submitted', {
-      ...callerIdentity(req),
+      apiKeyPrefix: keyFingerprint(req.apiKey),
       details: {
         grantId: req.params.grantId,
         milestoneId: req.params.milestoneId,
@@ -597,7 +597,7 @@ router.post('/grants/:grantId/status', (req: Request, res: Response) => {
   try {
     const grant = transitionGrantStatus(req.params.grantId, body.status as GrantStatus);
     auditLog('governance.grant_status_changed', {
-      ...callerIdentity(req),
+      apiKeyPrefix: keyFingerprint(req.apiKey),
       details: { grantId: req.params.grantId, status: body.status },
     });
     res.json({ success: true, data: buildGrantStatusReport(grant) });
@@ -618,7 +618,7 @@ router.post('/grants/:grantId/outcome', (req: Request, res: Response) => {
   try {
     const grant = recordGrantOutcome(req.params.grantId, body);
     auditLog('governance.grant_outcome_recorded', {
-      ...callerIdentity(req),
+      apiKeyPrefix: keyFingerprint(req.apiKey),
       details: { grantId: req.params.grantId, results: body.results.length },
     });
     res.status(201).json({ success: true, data: buildGrantStatusReport(grant) });

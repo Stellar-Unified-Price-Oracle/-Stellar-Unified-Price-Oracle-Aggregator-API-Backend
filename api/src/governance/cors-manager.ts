@@ -1,10 +1,13 @@
-import fs from 'fs';
-import path from 'path';
 import { logger } from '../observability/logger';
 
 export interface CorsStore {
   load(): Promise<string[]>;
   save(origins: string[]): Promise<void>;
+}
+
+export interface CorsChangeBus {
+  publish(): Promise<void>;
+  subscribe(onChange: () => void): Promise<void>;
 }
 
 export interface OriginValidation {
@@ -61,13 +64,10 @@ export class CorsManager {
   private origins: Set<string> = new Set();
   private envOrigins: Set<string> = new Set();
   private store: CorsStore | null = null;
-  private readonly persistFile: string;
+  private bus: CorsChangeBus | null = null;
 
   constructor() {
-    // Local cache only; the shared store (Vault) is the source of truth.
-    this.persistFile = path.resolve(process.env.CORS_PERSIST_PATH || '/tmp/cors-origins.json');
     this.loadDefaults();
-    this.loadFromDisk();
   }
 
   private allowAny(): boolean {
@@ -90,33 +90,12 @@ export class CorsManager {
     }
   }
 
-  private loadFromDisk(): void {
-    try {
-      if (fs.existsSync(this.persistFile)) {
-        const data = JSON.parse(fs.readFileSync(this.persistFile, 'utf8'));
-        if (Array.isArray(data)) {
-          for (const o of data) {
-            if (typeof o !== 'string') continue;
-            if (!validateOriginPattern(o).valid) {
-              logger.warn(`Ignoring invalid origin in CORS cache ${this.persistFile}: ${o}`);
-              continue;
-            }
-            this.origins.add(o);
-          }
-        }
-        logger.info(`Loaded ${this.origins.size} CORS origins from local cache`);
-      }
-    } catch (err) {
-      logger.warn('Failed to load cached CORS origins', err);
-    }
-  }
-
-  private persist(): void {
-    try {
-      fs.writeFileSync(this.persistFile, JSON.stringify(Array.from(this.origins), null, 2));
-    } catch (err) {
-      logger.warn('Failed to persist CORS origins cache', err);
-    }
+  async setBus(bus: CorsChangeBus | null): Promise<void> {
+    this.bus = bus;
+    if (!bus) return;
+    await bus.subscribe(() => {
+      this.hydrate().catch((err) => logger.warn('CORS allowlist refresh after change notification failed', err));
+    });
   }
 
   setStore(store: CorsStore | null): void {
@@ -137,7 +116,6 @@ export class CorsManager {
         merged.add(o);
       }
       this.origins = merged;
-      this.persist();
       logger.info(`Hydrated ${this.origins.size} CORS origins from shared store`);
     } catch (err) {
       logger.warn('Failed to hydrate CORS origins from shared store', err);
@@ -146,12 +124,14 @@ export class CorsManager {
 
   async syncToStore(): Promise<void> {
     if (!this.store) return;
-    await this.store.save(Array.from(this.origins));
+    await this.store.save(Array.from(this.origins).filter((o) => !this.envOrigins.has(o)));
+    if (this.bus) {
+      await this.bus.publish().catch((err) => logger.warn('Failed to publish CORS allowlist change', err));
+    }
   }
 
   restore(snapshot: string[]): void {
     this.origins = new Set(snapshot);
-    this.persist();
   }
 
   isAllowed(origin: string): boolean {
@@ -193,7 +173,6 @@ export class CorsManager {
     }
     if (this.origins.has(origin)) return false;
     this.origins.add(origin);
-    this.persist();
     logger.info(`Added CORS origin: ${origin}`);
     return true;
   }
@@ -201,7 +180,6 @@ export class CorsManager {
   removeOrigin(origin: string): boolean {
     const removed = this.origins.delete(origin);
     if (removed) {
-      this.persist();
       logger.info(`Removed CORS origin: ${origin}`);
     }
     return removed;

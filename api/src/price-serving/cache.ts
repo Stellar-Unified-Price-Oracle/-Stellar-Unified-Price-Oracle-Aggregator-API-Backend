@@ -1,6 +1,16 @@
 import Redis from 'ioredis';
 import { Logger } from 'winston';
 
+export function globToRegExp(pattern: string): RegExp {
+  let re = '';
+  for (const ch of pattern) {
+    if (ch === '*') re += '.*';
+    else if (ch === '?') re += '.';
+    else re += ch.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  }
+  return new RegExp(`^${re}$`);
+}
+
 export class LRUCache<T> {
   private cache: Map<string, { value: T; expiresAt: number }>;
   private readonly maxSize: number;
@@ -10,6 +20,18 @@ export class LRUCache<T> {
     this.cache = new Map();
     this.maxSize = maxSize;
     this.ttlMs = ttlMs;
+  }
+
+  deleteMatching(pattern: string): number {
+    const re = globToRegExp(pattern);
+    let removed = 0;
+    for (const key of [...this.cache.keys()]) {
+      if (re.test(key)) {
+        this.cache.delete(key);
+        removed++;
+      }
+    }
+    return removed;
   }
 
   get(key: string): T | undefined {
@@ -80,6 +102,7 @@ export class HybridCache<T> {
       ['history', config.historyTtl || 60000],
       ['sources', config.sourcesTtl || 300000],
       ['health', config.healthTtl || 30000],
+      ['negative', 5000],
     ]);
 
     if (config.redisUrl && config.fallbackToLru !== false) {
@@ -133,7 +156,7 @@ export class HybridCache<T> {
         if (err) this.logger.warn(`Cache invalidation subscription failed: ${err.message}`);
       });
       this.subscriber.on('message', (_channel: string, pattern: string) => {
-        this.l1.clear();
+        this.l1.deleteMatching(pattern);
         this.logger.debug(`Cache invalidated via pub/sub for pattern "${pattern}"`);
       });
     } catch (err) {
@@ -163,6 +186,24 @@ export class HybridCache<T> {
     return undefined;
   }
 
+  async mget(keys: string[]): Promise<Array<T | undefined>> {
+    const results = keys.map((key) => this.l1.get(key));
+    const missing = keys.map((_key, i) => (results[i] === undefined ? i : -1)).filter((i) => i >= 0);
+    if (missing.length === 0 || !this.useRedis || !this.redis) return results;
+    try {
+      const raws = await this.redis.mget(...missing.map((i) => keys[i]));
+      raws.forEach((raw, j) => {
+        if (!raw) return;
+        const value = JSON.parse(raw) as T;
+        results[missing[j]] = value;
+        this.l1.set(keys[missing[j]], value);
+      });
+    } catch (err) {
+      this.logger.warn(`Redis mget failed: ${err}`);
+    }
+    return results;
+  }
+
   async set(key: string, value: T, endpoint?: string): Promise<void> {
     const ttl = endpoint && this.endpointTtls.has(endpoint)
       ? this.endpointTtls.get(endpoint)!
@@ -181,21 +222,33 @@ export class HybridCache<T> {
   }
 
   async invalidate(pattern: string): Promise<void> {
-    // Clear local L1 immediately
-    this.l1.clear();
+    this.l1.deleteMatching(pattern);
 
     if (this.useRedis && this.redis) {
       try {
-        const keys = await this.redis.keys(pattern);
-        if (keys.length > 0) {
-          await this.redis.del(...keys);
-        }
-        // Broadcast invalidation to all other instances via pub/sub
+        await this.scanAndUnlink(pattern);
         await this.redis.publish(INVALIDATION_CHANNEL, pattern);
       } catch (err) {
         this.logger.warn(`Redis invalidation failed for pattern ${pattern}: ${err}`);
       }
     }
+  }
+
+  private async scanAndUnlink(pattern: string, count = 500): Promise<number> {
+    if (!this.redis) return 0;
+    let cursor = '0';
+    let removed = 0;
+    do {
+      const [next, keys] = await this.redis.scan(cursor, 'MATCH', pattern, 'COUNT', count);
+      cursor = next;
+      if (keys.length > 0) {
+        const pipeline = this.redis.pipeline();
+        for (const key of keys) pipeline.unlink(key);
+        await pipeline.exec();
+        removed += keys.length;
+      }
+    } while (cursor !== '0');
+    return removed;
   }
 
   async disconnect(): Promise<void> {

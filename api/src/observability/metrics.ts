@@ -46,6 +46,13 @@ export const cacheMissTotal = new client.Counter({
 });
 register.registerMetric(cacheMissTotal);
 
+export const batchCacheLookupsTotal = new client.Counter({
+  name: 'batch_cache_lookups_total',
+  help: 'Per-asset cache lookups made by batch price requests',
+  labelNames: ['result'],
+});
+register.registerMetric(batchCacheLookupsTotal);
+
 export const lastPriceTimestamp = new client.Gauge({
   name: 'last_price_timestamp_seconds',
   help: 'Timestamp of the last price update per asset',
@@ -343,6 +350,13 @@ export const historyFileReadFailuresTotal = new client.Counter({
   labelNames: ['asset', 'reason'],
 });
 register.registerMetric(historyFileReadFailuresTotal);
+
+export const dataSourceFallbacksTotal = new client.Counter({
+  name: 'api_data_source_fallbacks_total',
+  help: 'Reads that fell back from the primary backend, labelled by failed backend and operation',
+  labelNames: ['backend', 'operation'],
+});
+register.registerMetric(dataSourceFallbacksTotal);
 
 export const auditAppendsTotal = new client.Counter({
   name: 'audit_log_appends_total',

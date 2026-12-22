@@ -53,6 +53,7 @@ export const CursorHistoryQuerySchema = z.object({
     .default(PAGINATION_DEFAULTS.PAGE_SIZE),
   from: z.coerce.number().int().positive().optional().describe('Unix timestamp lower bound (ignored when cursor is provided)'),
   to: z.coerce.number().int().positive().optional().describe('Unix timestamp upper bound'),
+  source: z.string().min(1).max(64).optional().describe('Per-source history instead of the aggregate series'),
 }).superRefine(ensureValidTimeRange);
 
 // Offset-based pagination (sources, prices list)

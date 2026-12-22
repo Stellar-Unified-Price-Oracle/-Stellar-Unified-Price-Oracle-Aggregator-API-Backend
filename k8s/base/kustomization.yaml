@@ -12,7 +12,7 @@ resources:
   - prometheus-rule.yaml
   - aggregator/deployment.yaml
   - aggregator/service.yaml
-  - aggregator/hpa.yaml
+  - aggregator/rbac.yaml
   - aggregator/pdb.yaml
   - api/deployment-stable.yaml
   - api/deployment-canary.yaml

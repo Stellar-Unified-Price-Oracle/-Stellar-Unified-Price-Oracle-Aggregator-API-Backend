@@ -39,6 +39,7 @@ spec:
         version: stable
         cell: cell-a
     spec:
+      serviceAccountName: aggregator
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
@@ -98,6 +99,18 @@ spec:
           env:
             - name: PORT
               value: "4000"
+            - name: LEADER_ELECTION_ENABLED
+              value: "true"
+            - name: LEADER_ELECTION_LEASE_NAME
+              value: aggregator-publisher-cell-a
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
             # CELL_ID scopes this pod to its deployment cell. It is sourced from
             # the pod's `cell` label so the runtime feed assignment always matches
             # the scheduling/isolation boundary. A failure here only affects the

@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { auditLog } from './audit-logger';
 import { rbacDeniedTotal } from '../observability/metrics';
-import { callerIdentity, displayPrefix } from './tenant';
+import { keyFingerprint } from './key-fingerprint';
 
 export type Role = 'admin' | 'operator' | 'viewer';
 
@@ -232,7 +232,7 @@ export function denyAuthorization(
 ): void {
   const role = req.userRole ?? 'unknown';
   const route = routeOf(req);
-  const keyPrefix = req.apiKey ? displayPrefix(req.apiKey) : 'unknown';
+  const keyPrefix = keyFingerprint(req.apiKey) ?? 'unknown';
 
   const denial: AuthzDenial = {
     timestamp: Date.now(),

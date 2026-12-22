@@ -11,7 +11,7 @@ import {
 import { links, withLinks } from '../price-serving/hypermedia';
 import { sendError } from '../infrastructure/error';
 import { describeUrlRejection } from './ssrf';
-import { displayPrefix, tenantOf } from '../governance/tenant';
+import { keyFingerprint } from '../governance/key-fingerprint';
 
 const router = Router();
 
@@ -42,6 +42,10 @@ const RegisterSchema = z.object({
 const ReplaySchema = z.object({
   idempotencyKey: z.string().min(1).max(200),
 });
+
+function keyPrefixOf(req: Request): string {
+  return keyFingerprint(req.apiKey) ?? 'anonymous';
+}
 
 function publicView(
   webhook: WebhookRegistration,

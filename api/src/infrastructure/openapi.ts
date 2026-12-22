@@ -332,7 +332,11 @@ const options: swaggerJsdoc.Options = {
         get: {
           operationId: 'getPriceHistory',
           tags: ['Prices'],
-          summary: 'Get historical prices for an asset',
+          summary: 'Get the aggregate price history for an asset',
+          description:
+            'Returns one median row per round, ascending by timestamp, every row at decimals 18 ' +
+            "with source 'aggregate'. Pass source to get that provider's rows instead, normalized to decimals 18. " +
+            'Cursors from older responses are rejected with 400 INVALID_CURSOR.',
           parameters: [
             {
               in: 'path',
@@ -346,6 +350,12 @@ const options: swaggerJsdoc.Options = {
               name: 'cursor',
               schema: { type: 'string' },
               description: 'Opaque cursor from a previous response',
+            },
+            {
+              in: 'query',
+              name: 'source',
+              schema: { type: 'string' },
+              description: 'Return per-source history for this provider instead of the aggregate series',
             },
             {
               in: 'query',
