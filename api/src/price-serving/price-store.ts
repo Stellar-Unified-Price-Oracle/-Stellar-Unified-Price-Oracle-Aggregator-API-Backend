@@ -98,19 +98,30 @@ function toHistoryReadError(filePath: string, asset: string, err: unknown): AppE
   );
 }
 
-/** Replace file-backed data with deterministic, recent fixtures for sandbox resets. */
+export function assertSandboxIsolation(): void {
+  if (path.resolve(SANDBOX_DATA_DIR) === path.resolve(LIVE_DATA_DIR)) {
+    throw new Error('SANDBOX_DATA_DIR must differ from the live HISTORY_DIR');
+  }
+}
+
+export const SANDBOX_FIXTURE_PRICES: Record<string, string> = {
+  XLM: '1200000', USDC: '10000000', BTC: '680000000000',
+  ETH: '35000000000', USDT: '10000000',
+};
+
+/** Replace sandbox data with deterministic, recent fixtures. Never touches the live data directory. */
 export function resetSandboxData(now = Math.floor(Date.now() / 1000)): void {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  const prices: Record<string, string> = {
-    XLM: '0.1200000', USDC: '1.0000000', BTC: '68000.0000000',
-    ETH: '3500.0000000', USDT: '1.0000000',
-  };
+  assertSandboxIsolation();
+  fs.mkdirSync(SANDBOX_DATA_DIR, { recursive: true });
   for (const asset of SANDBOX_ASSETS) {
     const history: HistoricalPriceEntry[] = Array.from({ length: 10 }, (_, index) => ({
-      price: prices[asset], decimals: 7, source: 'sandbox-fixture', timestamp: now - (9 - index) * 60,
+      price: SANDBOX_FIXTURE_PRICES[asset], decimals: 7, source: 'sandbox-fixture', timestamp: now - (9 - index) * 60,
     }));
     const serialized = JSON.stringify(history, null, 2);
-    fs.writeFileSync(HISTORY_FILE(asset), isEncryptionConfigured() ? encrypt(serialized) : serialized);
+    const target = historyFile(SANDBOX_DATA_DIR, asset);
+    const tmp = `${target}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, isEncryptionConfigured() ? encrypt(serialized) : serialized);
+    fs.renameSync(tmp, target);
   }
 }
 
@@ -310,18 +321,8 @@ export async function readRawSourcePrices(): Promise<ApiPrice[]> {
   for (const file of files) {
     try {
       const asset = file.replace('history-', '').replace('.json', '').toUpperCase();
-      const data = readHistoryFile(path.join(dir, file));
-      if (data.length > 0) {
-        const latest = data[data.length - 1] as Record<string, unknown>;
-        assets.set(asset, {
-          asset,
-          price: latest.price as string,
-          decimals: latest.decimals as number,
-          source: latest.source as string,
-          timestamp: latest.timestamp as number,
-          consistency: priceConsistencyMetadata('live-prices', latest.timestamp as number),
-        });
-      }
+      const latest = latestFromFile(path.join(dir, file));
+      if (latest) assets.set(asset, toApiPrice(asset, latest));
     } catch (err) {
       logger.error('Skipping unreadable history file while listing assets', {
         file,

@@ -102,6 +102,7 @@ export class HybridCache<T> {
       ['history', config.historyTtl || 60000],
       ['sources', config.sourcesTtl || 300000],
       ['health', config.healthTtl || 30000],
+      ['negative', 5000],
     ]);
 
     if (config.redisUrl && config.fallbackToLru !== false) {
@@ -183,6 +184,24 @@ export class HybridCache<T> {
       }
     }
     return undefined;
+  }
+
+  async mget(keys: string[]): Promise<Array<T | undefined>> {
+    const results = keys.map((key) => this.l1.get(key));
+    const missing = keys.map((_key, i) => (results[i] === undefined ? i : -1)).filter((i) => i >= 0);
+    if (missing.length === 0 || !this.useRedis || !this.redis) return results;
+    try {
+      const raws = await this.redis.mget(...missing.map((i) => keys[i]));
+      raws.forEach((raw, j) => {
+        if (!raw) return;
+        const value = JSON.parse(raw) as T;
+        results[missing[j]] = value;
+        this.l1.set(keys[missing[j]], value);
+      });
+    } catch (err) {
+      this.logger.warn(`Redis mget failed: ${err}`);
+    }
+    return results;
   }
 
   async set(key: string, value: T, endpoint?: string): Promise<void> {
