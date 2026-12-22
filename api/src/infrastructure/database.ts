@@ -352,6 +352,16 @@ export class DatabaseClient {
     }
   }
 
+  /** Issue #1106 — latest aggregate per asset from `aggregated_prices`. */
+  async getAllLatestAggregates(): Promise<Array<Record<string, unknown>>> {
+    if (!this.initialized) throw new Error('Database not initialized');
+    const result = await this.readQuery(`
+      SELECT DISTINCT ON (asset) * FROM aggregated_prices
+      ORDER BY asset, computed_at DESC
+    `);
+    return result.rows;
+  }
+
   async getLatestPrice(asset: string): Promise<PriceHistory | null> {
     if (!this.initialized) throw new Error('Database not initialized');
 
