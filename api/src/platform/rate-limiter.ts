@@ -214,43 +214,39 @@ async function evaluate(req: Request, endpoint: string): Promise<Decision> {
   ];
   const degraded = !(await ensureRedis());
   const windowMs = config.rateLimitWindowMs;
-  const windowStart = now - (now % windowMs);
-  const reset = Math.ceil((windowStart + windowMs) / 1000);
-
-  let strictest: Decision | null = null;
+  let governing: Decision | null = null;
   for (const [layer, key] of keys) {
+    const now = Date.now();
+    const windowStart = Math.floor(now / windowMs) * windowMs;
+    const reset = Math.ceil((windowStart + windowMs) / 1000);
     const limit = adjustedLimit(layer, req, degraded);
-    const cacheKey = `${layer}:${key}:${limit}:${windowStart}`;
+    const cacheKey = `${windowStart}:${key}:${limit}`;
     const cached = blockCache.get(cacheKey);
+    let decision: Decision;
     if (cached && cached.expires > now) {
-      const current = await readCount(key, degraded, windowStart);
-      if (current !== null) {
-        strictest = stricter(strictest, {
-          allowed: false,
-          layer,
-          limit,
-          remaining: 0,
-          reset,
-          consumed: current,
-          degraded,
-        });
-        continue;
-      }
+      const consumed = (await readCount(key, degraded, windowStart)) ?? cached.decision.consumed;
+      decision = { ...cached.decision, consumed };
+    } else {
+      const { count } = await increment(key, degraded, windowStart, reset);
+      decision = {
+        allowed: count <= limit,
+        layer,
+        limit,
+        remaining: Math.max(0, limit - count),
+        reset,
+        consumed: count,
+        degraded,
+      };
+      if (!decision.allowed) setBlockCache(cacheKey, now, decision);
     }
-    const { count } = await increment(key, degraded, windowStart, reset);
-    const decision: Decision = {
-      allowed: count <= limit,
-      layer,
-      limit,
-      remaining: Math.max(0, limit - count),
-      reset,
-      consumed: count,
-      degraded,
-    };
-    if (!decision.allowed) setBlockCache(cacheKey, now, decision);
-    strictest = stricter(strictest, decision);
+    governing = stricter(governing, decision);
   }
   return strictest as Decision;
+}
+
+/** Bounded endpoint label: the matched route template, never the raw path. */
+function endpointLabel(req: Request): string {
+  return req.route ? `${req.method}:${req.baseUrl ?? ''}${String(req.route.path)}` : 'unmatched';
 }
 
 export async function distributedRateLimiter(req: Request, res: Response, next: NextFunction): Promise<void> {
@@ -262,11 +258,15 @@ export async function distributedRateLimiter(req: Request, res: Response, next: 
   res.set('X-RateLimit-Reset', String(decision.reset));
   res.set('X-RateLimit-Consumed', String(decision.consumed));
   if (decision.degraded) res.set('X-RateLimit-Degraded', 'local');
-  rateLimitDecisionsTotal.inc({
-    layer: decision.layer,
-    tenant: String(req.headers['x-api-key'] || 'anonymous'),
-    endpoint,
-    result: decision.allowed ? 'allowed' : 'blocked',
+  // Recorded once the response is finished: the route and the authenticated
+  // tier are only known after this middleware has run.
+  res.on('finish', () => {
+    rateLimitDecisionsTotal.inc({
+      layer: decision.layer,
+      tier: req.apiKeyTier ?? 'anonymous',
+      endpoint: endpointLabel(req),
+      result: decision.allowed ? 'allowed' : 'blocked',
+    });
   });
   if (!decision.allowed) {
     const retryAfter = Math.max(1, decision.reset - Math.floor(Date.now() / 1000));

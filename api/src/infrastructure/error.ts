@@ -76,6 +76,8 @@ export function sendError(
     requestId,
   });
 
+  const retryAfter = appError.context?.retryAfterSeconds;
+  if (typeof retryAfter === 'number' && !res.headersSent) res.setHeader('Retry-After', String(retryAfter));
   res.status(appError.status).json(appError.toResponseObject());
 }
 

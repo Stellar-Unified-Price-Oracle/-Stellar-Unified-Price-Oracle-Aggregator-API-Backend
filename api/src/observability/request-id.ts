@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { randomUUID } from 'crypto';
+import { AsyncLocalStorage } from 'async_hooks';
 import { context, trace } from '@opentelemetry/api';
 
 declare global {
@@ -13,6 +14,13 @@ declare global {
     }
   }
 }
+
+export interface RequestContextStore {
+  requestId: string;
+  dataSource?: 'db' | 'file' | 'sandbox';
+}
+
+export const requestContext = new AsyncLocalStorage<RequestContextStore>();
 
 export function requestIdMiddleware(req: Request, res: Response, next: NextFunction): void {
   const requestId = req.get('x-request-id') || randomUUID();
@@ -49,7 +57,10 @@ export function requestIdMiddleware(req: Request, res: Response, next: NextFunct
   context.with(trace.setSpan(context.active(), span), () => {
     const originalSend = res.send;
 
+    const store: RequestContextStore = { requestId };
+
     res.send = function (data: unknown) {
+      if (store.dataSource && !res.headersSent) res.setHeader('X-Data-Source', store.dataSource);
       const statusCode = res.statusCode;
       span.setAttributes({
         'http.status_code': statusCode,
@@ -63,7 +74,7 @@ export function requestIdMiddleware(req: Request, res: Response, next: NextFunct
       return originalSend.call(this, data);
     };
 
-    next();
+    requestContext.run(store, () => next());
   });
 }
 

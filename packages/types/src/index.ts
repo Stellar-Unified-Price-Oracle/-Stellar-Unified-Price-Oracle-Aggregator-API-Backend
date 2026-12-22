@@ -149,11 +149,14 @@ export interface ApiPrice {
   degradationLevel?: DegradationLevel;
   stale?: boolean;
   observedAt?: number | null;
+  /** Latest local fetch time (Unix seconds) among the contributing sources. */
+  fetchedAt?: number | null;
   computedAt?: number;
   ageVerified?: boolean;
   quorumMet?: boolean;
   publishable?: boolean;
   anomaly?: AnomalyScore;
+  consistency?: unknown;
 }
 
 export interface HistoricalPriceEntry {
@@ -261,7 +264,8 @@ export interface PriceProvenance {
   catalogVersion: string;
   aggregationPolicy: {
     strategy: string;
-    sourceCount: number;
+    /** Null when the contributing sources are unknown. */
+    sourceCount: number | null;
     minSources: number;
   };
   sourceSet: OracleSourceName[];

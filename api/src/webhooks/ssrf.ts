@@ -24,15 +24,15 @@ import { logger } from '../observability/logger';
  * registration and delivery without threading state through the service.
  *
  * Tenant resolution: if `WEBHOOK_ALLOWED_HOSTS_BY_TENANT` has an entry for the
- * caller's API key prefix, that list is the allowlist for this webhook; if it
+ * caller's tenant ID (or, for existing deployments, its API key prefix), that list is the allowlist for this webhook; if it
  * has no entry, the global `WEBHOOK_ALLOWED_HOSTS` applies. A tenant entry
  * therefore narrows, and cannot widen, the global policy.
  */
-export function webhookSsrfPolicy(apiKeyPrefix?: string): SsrfPolicy {
+export function webhookSsrfPolicy(tenantId?: string, apiKeyPrefix?: string): SsrfPolicy {
   const webhooks = (config.webhooks ?? {}) as Partial<typeof config.webhooks>;
-  const tenantHosts = apiKeyPrefix
-    ? webhooks.allowedHostsByTenant?.[apiKeyPrefix.toLowerCase()]
-    : undefined;
+  const tenantHosts = [tenantId, apiKeyPrefix, apiKeyPrefix?.substring(0, 8)]
+    .map((id) => (id ? webhooks.allowedHostsByTenant?.[id.toLowerCase()] : undefined))
+    .find((hosts) => hosts !== undefined);
   // Anything that is not a non-empty list of hosts is ignored, so a malformed
   // value falls back to the global allowlist instead of widening it.
   const useTenantHosts = Array.isArray(tenantHosts) && tenantHosts.length > 0;
@@ -69,10 +69,11 @@ export function isPrivateIpsAllowed(): boolean {
  */
 export async function verifyWebhookEgress(
   url: string,
+  tenantId?: string,
   apiKeyPrefix?: string,
 ): Promise<EgressVerificationResult> {
   const result = await verifyEgressDestination(url, {
-    policy: webhookSsrfPolicy(apiKeyPrefix),
+    policy: webhookSsrfPolicy(tenantId, apiKeyPrefix),
     // Webhooks are user-supplied: never follow redirects, since a permitted
     // host could redirect to one the policy would have refused.
     followRedirects: false,

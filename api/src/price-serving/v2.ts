@@ -1,11 +1,12 @@
 import { z } from 'zod';
 import { Router, Request, Response } from 'express';
-import { AssetQuerySchema, HistoryQuerySchema, formatValidationResponse } from './validation';
+import { AssetQuerySchema, HistoryQuerySchema, assetParam, isValidAsset, formatValidationResponse } from './validation';
 import { readAssetPrices, readPriceHistory } from './price-store';
+import { getSourceStates } from './source-state';
 import { estimateRequestCost } from './cost-estimate';
 import type { ApiPrice } from '@stellar-oracle/types';
 import { HybridCache } from './cache';
-import { cacheHitTotal, cacheMissTotal, lastPriceTimestamp, priceQueriesTotal } from '../observability/metrics';
+import { batchCacheLookupsTotal, cacheHitTotal, cacheMissTotal, lastPriceTimestamp, priceQueriesTotal } from '../observability/metrics';
 import { v2Ok, v2Fail } from '../infrastructure/response';
 import { sendError } from '../infrastructure/error';
 import { apiKeyManager } from '../governance/api-key-manager';
@@ -13,16 +14,22 @@ import { freshnessThresholdSeconds } from '@stellar-oracle/types';
 import { buildPriceProvenance } from './consumer/price-provenance';
 import { latencyFreshnessMiddleware } from './consumer/latency-freshness';
 
-type PriceConfidence = 'high' | 'medium' | 'low';
+type PriceConfidence = 'high' | 'medium' | 'low' | 'unknown';
 
 type EnrichedPrice = Omit<ApiPrice, 'confidence'> & {
-  sourceCount: number;
+  /** Number of contributing sources, or null when they are unknown. */
+  sourceCount: number | null;
   confidence: PriceConfidence;
   consistency: ConsistencyObjective;
 };
 
+function sourceCountOf(price: ApiPrice): number | null {
+  return price.sources ? price.sources.length : null;
+}
+
 function priceConfidence(price: ApiPrice): PriceConfidence {
-  const n = Array.isArray(price.sources) ? price.sources.length : 1;
+  const n = sourceCountOf(price);
+  if (n === null) return 'unknown';
   if (n >= 3) return 'high';
   if (n >= 2) return 'medium';
   return 'low';
@@ -38,13 +45,16 @@ function livePriceConsistency(price: ApiPrice): ConsistencyObjective {
 function enrichPrice(price: ApiPrice): EnrichedPrice {
   return {
     ...price,
-    sourceCount: Array.isArray(price.sources) ? price.sources.length : 1,
+    sourceCount: sourceCountOf(price),
     confidence: priceConfidence(price),
     consistency: livePriceConsistency(price),
   };
 }
 
 const router = Router();
+
+router.param('asset', assetParam((error) => v2Fail(formatValidationResponse(error).error)));
+
 let pricesCache: HybridCache<unknown>;
 
 export function initializeCacheV2(cache: HybridCache<unknown>): void {
@@ -53,13 +63,13 @@ export function initializeCacheV2(cache: HybridCache<unknown>): void {
 
 const BATCH_MAX_ASSETS = 50;
 
-router.use(['/prices', '/prices/:asset'], latencyFreshnessMiddleware());
+router.use('/prices', latencyFreshnessMiddleware());
 
 const BatchQuerySchema = z.object({
   assets: z
     .array(
       z.string().min(1).refine(
-        (val) => /^[A-Z0-9]{1,12}$/.test(val) || (val.startsWith('C') && val.length === 56),
+        isValidAsset,
         { message: 'Invalid asset symbol' },
       ),
     )
@@ -109,11 +119,11 @@ router.get('/assets', async (req: Request, res: Response) => {
   const assets = prices.map((p) => ({
     symbol: p.asset,
     decimals: p.decimals ?? 8,
-    sources: Array.isArray(p.sources) ? p.sources : [p.sources],
-    sourceCount: Array.isArray(p.sources) ? p.sources.length : 1,
+    sources: p.sources ?? null,
+    sourceCount: sourceCountOf(p),
     status: 'active',
     lastUpdate: p.timestamp,
-    confidence: Array.isArray(p.sources) ? (p.sources.length >= 3 ? 'high' : p.sources.length >= 2 ? 'medium' : 'low') : 'low',
+    confidence: priceConfidence(p),
   }));
 
   const filtered = status === 'inactive' ? [] : assets;
@@ -229,6 +239,69 @@ router.get('/prices', async (req: Request, res: Response) => {
 // Registered before '/prices/:asset' on purpose: Express matches routes in
 // declaration order, so a ':asset' route declared first swallows the literal
 // "batch" segment and this endpoint is unreachable over GET.
+const NOT_FOUND_SENTINEL = { notFound: true } as const;
+const priceKey = (asset: string) => `v2:price:${asset}`;
+
+function isNotFound(value: unknown): boolean {
+  return typeof value === 'object' && value !== null && (value as { notFound?: unknown }).notFound === true;
+}
+
+/** Cached enriched price for one validated asset; misses read the O(1) latest-price index. */
+async function loadPrice(asset: string): Promise<EnrichedPrice | undefined> {
+  const price = await readLatestPrice(asset);
+  if (!price) {
+    await pricesCache.set(priceKey(asset), NOT_FOUND_SENTINEL, 'negative');
+    return undefined;
+  }
+  priceQueriesTotal.inc({ asset });
+  lastPriceTimestamp.set({ asset }, price.timestamp);
+  const enriched = enrichPrice(price);
+  await pricesCache.set(priceKey(asset), enriched, 'price');
+  return enriched;
+}
+
+async function handleBatch(rawAssets: unknown, res: Response) {
+  const body = BatchQuerySchema.safeParse({ assets: rawAssets });
+  if (!body.success) {
+    return res.status(400).json(v2Fail(formatValidationResponse(body.error).error));
+  }
+
+  const upperAssets = body.data.assets.map((a) => a.toUpperCase());
+  const unique = [...new Set(upperAssets)];
+  const cachedValues = await pricesCache.mget(unique.map(priceKey));
+
+  const resolved = new Map<string, EnrichedPrice | undefined>();
+  let hits = 0;
+  for (let i = 0; i < unique.length; i++) {
+    const cached = cachedValues[i];
+    if (cached === undefined) continue;
+    hits++;
+    resolved.set(unique[i], isNotFound(cached) ? undefined : (cached as EnrichedPrice));
+  }
+  const misses = unique.filter((asset) => !resolved.has(asset));
+  batchCacheLookupsTotal.inc({ result: 'hit' }, hits);
+  batchCacheLookupsTotal.inc({ result: 'miss' }, misses.length);
+  if (misses.length === 0) cacheHitTotal.inc();
+  else cacheMissTotal.inc();
+
+  for (const asset of misses) resolved.set(asset, await loadPrice(asset));
+
+  const results = upperAssets.map((asset) => {
+    const price = resolved.get(asset);
+    return price ? { asset, price } : { asset, error: 'NOT_FOUND' };
+  });
+
+  res.json(v2Ok({
+    timestamp: Math.floor(Date.now() / 1000),
+    requested: upperAssets.length,
+    found: results.filter((r) => 'price' in r).length,
+    results,
+  }, misses.length === 0));
+}
+
+// Registered before '/prices/:asset' on purpose: Express matches routes in
+// declaration order, so a ':asset' route declared first swallows the literal
+// "batch" segment and this endpoint is unreachable over GET.
 router.get('/prices/batch', async (req: Request, res: Response) => {
   const assetsParam = req.query.assets as string;
   if (!assetsParam) {
@@ -239,78 +312,37 @@ router.get('/prices/batch', async (req: Request, res: Response) => {
       }),
     );
   }
-
-  const assets = assetsParam.split(',').map((a) => a.trim()).filter((a) => a.length > 0);
-  const body = BatchQuerySchema.safeParse({ assets });
-  if (!body.success) {
-    return res.status(400).json(v2Fail(formatValidationResponse(body.error).error));
-  }
-
-  const { assets: validatedAssets } = body.data;
-  const upperAssets = validatedAssets.map((a) => a.toUpperCase());
-  const cacheKey = `v2:batch:${upperAssets.sort().join(',')}`;
-
-  const cached = await pricesCache.get(cacheKey);
-  if (cached) {
-    cacheHitTotal.inc();
-    return res.json(v2Ok(cached, true));
-  }
-  cacheMissTotal.inc();
-
-  const allPrices = await readAssetPrices();
-  const priceMap = new Map(allPrices.map((p) => [p.asset, p]));
-
-  const results: Array<{ asset: string; price?: EnrichedPrice; error?: string }> = [];
-  for (const asset of upperAssets) {
-    const price = priceMap.get(asset);
-    if (price) {
-      priceQueriesTotal.inc({ asset });
-      lastPriceTimestamp.set({ asset }, price.timestamp);
-      results.push({
-        asset,
-        price: enrichPrice(price),
-      });
-    } else {
-      results.push({ asset, error: 'NOT_FOUND' });
-    }
-  }
-
-  const response = {
-    timestamp: Math.floor(Date.now() / 1000),
-    requested: upperAssets.length,
-    found: results.filter((r) => r.price).length,
-    results,
-  };
-
-  await pricesCache.set(cacheKey, response, 'prices');
-  res.json(v2Ok(response));
+  return handleBatch(assetsParam.split(',').map((a) => a.trim()).filter((a) => a.length > 0), res);
 });
 
+router.post('/prices/batch', async (req: Request, res: Response) => handleBatch(req.body?.assets, res));
+
 router.get('/prices/:asset', async (req: Request, res: Response) => {
-  const asset = req.params.asset.toUpperCase();
-  const cacheKey = `v2:price:${asset}`;
-  const cached = await pricesCache.get(cacheKey);
-  if (cached) {
+  const parsed = AssetQuerySchema.safeParse({ asset: req.params.asset });
+  if (!parsed.success || !parsed.data.asset) {
+    return res.status(400).json(v2Fail(parsed.success
+      ? { code: 'INVALID_INPUT', message: 'Asset is required' }
+      : formatValidationResponse(parsed.error).error));
+  }
+  const asset = parsed.data.asset.toUpperCase();
+  const cached = await pricesCache.get(priceKey(asset));
+  if (cached !== undefined) {
     cacheHitTotal.inc();
+    if (isNotFound(cached)) {
+      return res.status(404).json(
+        v2Fail({ code: 'NOT_FOUND', message: `No price data found for asset: ${asset}` }),
+      );
+    }
     return res.json(v2Ok(cached, true));
   }
   cacheMissTotal.inc();
 
-  const prices = await readAssetPrices();
-  const price = prices.find((p) => p.asset === asset);
-
-  if (!price) {
+  const enriched = await loadPrice(asset);
+  if (!enriched) {
     return res.status(404).json(
       v2Fail({ code: 'NOT_FOUND', message: `No price data found for asset: ${asset}` }),
     );
   }
-
-  priceQueriesTotal.inc({ asset });
-  lastPriceTimestamp.set({ asset }, price.timestamp);
-
-  const enriched = enrichPrice(price);
-
-  await pricesCache.set(cacheKey, enriched, 'price');
   res.json(v2Ok(enriched));
 });
 
@@ -318,10 +350,12 @@ router.get('/prices/:asset', async (req: Request, res: Response) => {
 // Links a price to its catalog version, aggregation policy, source set, and
 // observation-time semantics.
 router.get('/prices/:asset/provenance', async (req: Request, res: Response) => {
-  const asset = req.params.asset.toUpperCase();
-
-  const prices = await readAssetPrices();
-  const price = prices.find((p) => p.asset === asset);
+  const parsed = AssetQuerySchema.safeParse({ asset: req.params.asset });
+  if (!parsed.success || !parsed.data.asset) {
+    return res.status(400).json(v2Fail({ code: 'INVALID_INPUT', message: 'Invalid asset' }));
+  }
+  const asset = parsed.data.asset.toUpperCase();
+  const price = await readLatestPrice(asset);
 
   if (!price) {
     return res.status(404).json(
@@ -338,57 +372,12 @@ router.get('/prices/:asset/provenance', async (req: Request, res: Response) => {
       timestamp: price.timestamp,
       observedAt: price.observedAt,
       fetchedAt: price.fetchedAt,
+      ageVerified: price.ageVerified,
     },
     '/api/v2',
   );
 
   res.json(v2Ok(provenance));
-});
-
-router.post('/prices/batch', async (req: Request, res: Response) => {
-  const body = BatchQuerySchema.safeParse(req.body);
-  if (!body.success) {
-    return res.status(400).json(v2Fail(formatValidationResponse(body.error).error));
-  }
-
-  const { assets } = body.data;
-  const upperAssets = assets.map((a) => a.toUpperCase());
-  const cacheKey = `v2:batch:${upperAssets.sort().join(',')}`;
-
-  const cached = await pricesCache.get(cacheKey);
-  if (cached) {
-    cacheHitTotal.inc();
-    return res.json(v2Ok(cached, true));
-  }
-  cacheMissTotal.inc();
-
-  const allPrices = await readAssetPrices();
-  const priceMap = new Map(allPrices.map((p) => [p.asset, p]));
-
-  const results: Array<{ asset: string; price?: EnrichedPrice; error?: string }> = [];
-  for (const asset of upperAssets) {
-    const price = priceMap.get(asset);
-    if (price) {
-      priceQueriesTotal.inc({ asset });
-      lastPriceTimestamp.set({ asset }, price.timestamp);
-      results.push({
-        asset,
-        price: enrichPrice(price),
-      });
-    } else {
-      results.push({ asset, error: 'NOT_FOUND' });
-    }
-  }
-
-  const response = {
-    timestamp: Math.floor(Date.now() / 1000),
-    requested: upperAssets.length,
-    found: results.filter((r) => r.price).length,
-    results,
-  };
-
-  await pricesCache.set(cacheKey, response, 'prices');
-  res.json(v2Ok(response));
 });
 
 router.get('/history/:asset', async (req: Request, res: Response) => {
@@ -426,26 +415,9 @@ router.get('/history/:asset', async (req: Request, res: Response) => {
 });
 
 router.get('/sources', async (_req: Request, res: Response) => {
-  const cacheKey = 'v2:sources:all';
-  const cached = await pricesCache.get(cacheKey);
-  if (cached) {
-    cacheHitTotal.inc();
-    return res.json(v2Ok(cached, true));
-  }
-  cacheMissTotal.inc();
-
-  const data = {
-    sources: [
-      { name: 'CryptoCompare', code: 'cryptocompare', aliases: ['chainlink'], active: true, type: 'off-chain', website: 'https://www.cryptocompare.com' },
-      { name: 'Redstone', active: true, type: 'off-chain', website: 'https://redstone.finance' },
-      { name: 'Band Protocol', active: true, type: 'off-chain', website: 'https://bandprotocol.com' },
-      { name: 'Reflector', active: true, type: 'off-chain', website: 'https://reflector.xyz' },
-    ],
-    consistency: evaluateConsistency('catalog'),
-  };
-
-  await pricesCache.set(cacheKey, data, 'sources');
-  res.json(v2Ok(data));
+  const sources = await getSourceStates();
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(v2Ok({ sources, consistency: evaluateConsistency('live-prices') }));
 });
 
 router.get('/health/live', (_req: Request, res: Response) => {

@@ -56,11 +56,13 @@ import {
   type ImpactCostModel,
 } from './impact-simulator';
 import { CoiError, CoiRegister } from './coi-register';
+import { keyFingerprint } from './key-fingerprint';
 import {
   EmergencyActionError,
   EmergencyActionRegistry,
   type EmergencyActionStatus,
 } from './emergency-actions';
+import { callerIdentity, tenantOf } from './tenant';
 
 const ADMIN_KEY_PREFIX = process.env.ADMIN_KEY_PREFIX || 'admin_';
 
@@ -213,7 +215,7 @@ const DEFAULT_COST_MODEL: ImpactCostModel = {
  * another. Deployments must issue a distinct admin credential per reviewer.
  */
 function actorOf(req: Request): string {
-  return req.apiKey?.substring(0, 16) || 'anonymous';
+  return tenantOf(req);
 }
 
 function messageOf(err: unknown): string {
@@ -419,7 +421,7 @@ export function createCatalogGovernanceRouter(
         sourceAddresses: parsed.data.sourceAddresses,
       });
       auditLog('governance.catalog_proposal_created', {
-        apiKeyPrefix: req.apiKey?.substring(0, 8),
+        apiKeyPrefix: keyFingerprint(req.apiKey),
         details: {
           proposalId: proposal.id,
           baseVersion: proposal.change.baseVersion,
@@ -477,7 +479,7 @@ export function createCatalogGovernanceRouter(
         attested: parsed.data.attested,
       });
       auditLog('governance.catalog_proposal_reviewed', {
-        apiKeyPrefix: req.apiKey?.substring(0, 8),
+        apiKeyPrefix: keyFingerprint(req.apiKey),
         details: {
           proposalId: id,
           decision: parsed.data.decision,
@@ -520,7 +522,7 @@ export function createCatalogGovernanceRouter(
         details: report as unknown as Record<string, unknown>,
       });
       auditLog('governance.impact_simulated', {
-        apiKeyPrefix: req.apiKey?.substring(0, 8),
+        apiKeyPrefix: keyFingerprint(req.apiKey),
         details: {
           proposalId: id,
           risk: report.risk,
@@ -582,7 +584,7 @@ export function createCatalogGovernanceRouter(
 
       const activated = catalog.activate(id, actorOf(req), executions);
       auditLog('governance.catalog_policy_activated', {
-        apiKeyPrefix: req.apiKey?.substring(0, 8),
+        apiKeyPrefix: keyFingerprint(req.apiKey),
         details: {
           proposalId: id,
           policyVersion: activated.activatedVersion,
@@ -610,7 +612,7 @@ export function createCatalogGovernanceRouter(
         sourceAddresses: parsed.data.sourceAddresses,
       });
       auditLog('governance.catalog_rollback_proposed', {
-        apiKeyPrefix: req.apiKey?.substring(0, 8),
+        apiKeyPrefix: keyFingerprint(req.apiKey),
         details: {
           proposalId: proposal.id,
           targetVersion: parsed.data.targetVersion,
@@ -646,7 +648,7 @@ export function createCatalogGovernanceRouter(
     try {
       const disclosure = coi.declare({ ...parsed.data, actor: actorOf(req) });
       auditLog('governance.coi_disclosed', {
-        apiKeyPrefix: req.apiKey?.substring(0, 8),
+        apiKeyPrefix: keyFingerprint(req.apiKey),
         details: {
           disclosureId: disclosure.id,
           scope: disclosure.scope,
@@ -664,7 +666,7 @@ export function createCatalogGovernanceRouter(
     try {
       const disclosure = coi.withdraw(req.params.id, actorOf(req));
       auditLog('governance.coi_withdrawn', {
-        apiKeyPrefix: req.apiKey?.substring(0, 8),
+        apiKeyPrefix: keyFingerprint(req.apiKey),
         details: { disclosureId: disclosure.id },
       });
       res.json({ success: true, data: disclosure });
@@ -682,7 +684,7 @@ export function createCatalogGovernanceRouter(
       const actor = actorOf(req);
       const attestation = coi.attest(actor, parsed.data.statement);
       auditLog('governance.coi_attested', {
-        apiKeyPrefix: req.apiKey?.substring(0, 8),
+        apiKeyPrefix: keyFingerprint(req.apiKey),
         details: { actor, expiresAt: attestation.expiresAt },
       });
       res.status(201).json({ success: true, data: attestation });
@@ -753,7 +755,7 @@ export function createCatalogGovernanceRouter(
         actor: actorOf(req),
       });
       auditLog('governance.emergency_opened', {
-        apiKeyPrefix: req.apiKey?.substring(0, 8),
+        apiKeyPrefix: keyFingerprint(req.apiKey),
         details: {
           actionId: action.id,
           kind: action.kind,
@@ -823,7 +825,7 @@ export function createCatalogGovernanceRouter(
         attested: parsed.data.attested,
       });
       auditLog('governance.emergency_reviewed', {
-        apiKeyPrefix: req.apiKey?.substring(0, 8),
+        apiKeyPrefix: keyFingerprint(req.apiKey),
         details: { actionId: id, decision: parsed.data.decision, status: action.status },
       });
       res.json({ success: true, data: action });
@@ -850,7 +852,7 @@ export function createCatalogGovernanceRouter(
         durationSeconds: parsed.data.durationSeconds,
       });
       auditLog('governance.emergency_renewed', {
-        apiKeyPrefix: req.apiKey?.substring(0, 8),
+        apiKeyPrefix: keyFingerprint(req.apiKey),
         details: { actionId: id, renewals: action.renewals, expiresAt: action.expiresAt },
       });
       res.json({ success: true, data: action });
@@ -874,7 +876,7 @@ export function createCatalogGovernanceRouter(
     try {
       const action = emergency.revoke(id, actorOf(req), parsed.data.reason);
       auditLog('governance.emergency_revoked', {
-        apiKeyPrefix: req.apiKey?.substring(0, 8),
+        apiKeyPrefix: keyFingerprint(req.apiKey),
         details: { actionId: id, reason: parsed.data.reason },
       });
       res.json({ success: true, data: action });
@@ -901,7 +903,7 @@ export function createCatalogGovernanceRouter(
         actor: actorOf(req),
       });
       auditLog('governance.emergency_disclosed', {
-        apiKeyPrefix: req.apiKey?.substring(0, 8),
+        apiKeyPrefix: keyFingerprint(req.apiKey),
         details: { actionId: id, publishedAt: action.disclosure.publishedAt },
       });
       res.status(201).json({ success: true, data: action });

@@ -152,9 +152,9 @@ export class FileWebhookStore implements WebhookStore {
     this.writeFileAtomic(file, `${JSON.stringify(next, null, 2)}\n`);
   }
 
-  async listDeadLetters(apiKeyPrefix?: string): Promise<DeadLetterEntry[]> {
+  async listDeadLetters(tenantId?: string): Promise<DeadLetterEntry[]> {
     const all = readJson<DeadLetterEntry[]>(this.deadLettersPath(), []);
-    const filtered = apiKeyPrefix ? all.filter((e) => e.apiKeyPrefix === apiKeyPrefix) : all;
+    const filtered = tenantId ? all.filter((e) => e.tenantId === tenantId) : all;
     return filtered.sort((a, b) => a.createdAt - b.createdAt);
   }
 

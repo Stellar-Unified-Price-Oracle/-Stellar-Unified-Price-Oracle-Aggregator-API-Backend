@@ -84,6 +84,11 @@ jobs:
         # Issue #627. See docs/CI_WORKFLOWS.md.
         run: node scripts/check-workflow-inventory.mjs
 
+      - name: No Redis KEYS or raw secret comparisons
+        run: |
+          ! grep -rnE "\.keys\((pattern|['\"\`])" --include=*.ts api/src services/aggregator/src
+          ! grep -rnE "(apiKey|[Ss]ecret)\??\.substring\(0, 8\)|[A-Za-z]*(Key|Secret) === apiKey" api/src/governance
+
       - name: Prometheus rules — every referenced metric has an exporter
         run: node scripts/check-prometheus-rule-metrics.mjs
 

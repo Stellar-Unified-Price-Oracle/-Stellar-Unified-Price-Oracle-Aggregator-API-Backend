@@ -91,6 +91,7 @@ curl -X POST https://events.pagerduty.com/v2/enqueue \
 | Database connectivity issues | [database-issues.md](database-issues.md) |
 | Mainnet deployment | [mainnet-deployment.md](mainnet-deployment.md) |
 | `price_history` gap detected | [history-gap-alert.md](history-gap-alert.md) |
+| API keys exposed in Prometheus labels | [metrics-api-key-exposure.md](metrics-api-key-exposure.md) |
 
 ## Post-Mortem
 

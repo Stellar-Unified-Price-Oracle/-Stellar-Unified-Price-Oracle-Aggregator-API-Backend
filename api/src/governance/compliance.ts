@@ -7,6 +7,7 @@ import { getIncidentDisclosurePolicy } from '../platform/self-healing';
 import { logger } from '../observability/logger';
 import { authMiddleware } from './auth';
 import { requireRole } from './rbac';
+import { keyFingerprint } from './key-fingerprint';
 import {
   FileDsarStore,
   type DsarRecord,
@@ -14,6 +15,7 @@ import {
   type DsarStatus,
   type DsarStore,
 } from './dsar-store';
+import { tenantOf } from './tenant';
 
 type AuditResult = 'success' | 'failure' | 'denied';
 
@@ -147,7 +149,7 @@ export function getDataSubjectRequests(subjectId: string): DsarRecord[] {
 }
 
 function actorOf(req: Request): string {
-  return req.apiKey ? req.apiKey.substring(0, 8) : 'anonymous';
+  return keyFingerprint(req.apiKey) ?? 'anonymous';
 }
 
 async function createDataSubjectRequest(
@@ -377,7 +379,7 @@ export function recordComplianceAudit(
   result: AuditResult,
   details?: Record<string, unknown>,
 ): ComplianceAuditEntry {
-  const actor = req.apiKey ? req.apiKey.substring(0, 8) : 'anonymous';
+  const actor = keyFingerprint(req.apiKey) ?? 'anonymous';
   const entryWithoutHash: Omit<ComplianceAuditEntry, 'hash'> = {
     timestampNs: timestampNs(),
     eventType,

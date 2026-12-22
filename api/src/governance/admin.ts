@@ -25,6 +25,7 @@ import { config } from '../infrastructure/config';
 import { requireRole, roleLevel, denyAuthorization, type Role } from './rbac';
 import { eventBus } from '../domain-events';
 import { sourceCircuitBreakers } from '../infrastructure/source-circuit-breakers';
+import { keyFingerprint } from './key-fingerprint';
 
 const router = Router();
 const ADMIN_KEY_PREFIX = process.env.ADMIN_KEY_PREFIX || 'admin_';
@@ -96,14 +97,14 @@ router.post('/keys', requireRole('operator', 'keys:write'), keyMutation(async (r
     const newKey = await apiKeyManager.transact(() =>
       apiKeyManager.generateKey(limit, description, tier as KeyTier, role as Role),
     );
-    logger.info(`Admin ${req.apiKey?.substring(0, 8)}... generated API key tier=${tier} role=${role}`);
+    logger.info(`Admin ${keyFingerprint(req.apiKey)} generated API key tier=${tier} role=${role}`);
 
     // Publish ApiKeyCreatedEvent
     eventBus.publish({
       type: 'api-key-created',
       payload: {
         keyId: newKey.keyHash,
-        ownerId: req.apiKey?.substring(0, 8) || 'anonymous',
+        ownerId: keyFingerprint(req.apiKey) || 'anonymous',
       },
       timestamp: Date.now(),
     });
@@ -159,7 +160,7 @@ router.post('/keys/:keyHash/rotate', requireRole('operator', 'keys:rotate'), key
     });
   }
 
-  logger.info(`Admin ${req.apiKey?.substring(0, 8)}... rotated key ${req.params.keyHash}`);
+  logger.info(`Admin ${keyFingerprint(req.apiKey)} rotated key ${req.params.keyHash}`);
   res.json({
     success: true,
     data: {
@@ -230,7 +231,7 @@ router.put('/consumer-entitlements/:keyHash', requireRole('operator', 'keys:writ
   auditLog('admin.entitlements_updated', {
     ip: req.ip,
     userAgent: req.get('user-agent'),
-    apiKeyPrefix: req.apiKey?.substring(0, 8),
+    apiKeyPrefix: keyFingerprint(req.apiKey),
     details: { keyPrefix: existing.keyPrefix, effectiveAt: new Date(effectiveAt).toISOString() },
     prevState: { policy: existing.policy ?? null },
     newState: { policy: normalized ?? null },
@@ -271,7 +272,7 @@ router.post('/keys/:keyHash/revoke', requireRole('operator', 'keys:write'), keyM
   if (!existing) return;
 
   await apiKeyManager.transact(() => apiKeyManager.revokeKey(req.params.keyHash));
-  logger.info(`Admin ${req.apiKey?.substring(0, 8)}... revoked key ${req.params.keyHash}`);
+  logger.info(`Admin ${keyFingerprint(req.apiKey)} revoked key ${req.params.keyHash}`);
 
   // Publish ApiKeyRevokedEvent
   eventBus.publish({
@@ -290,7 +291,7 @@ router.post('/keys/:keyHash/reactivate', requireRole('operator', 'keys:write'), 
   if (!existing) return;
 
   await apiKeyManager.transact(() => apiKeyManager.reactivateKey(req.params.keyHash));
-  logger.info(`Admin ${req.apiKey?.substring(0, 8)}... reactivated key ${req.params.keyHash}`);
+  logger.info(`Admin ${keyFingerprint(req.apiKey)} reactivated key ${req.params.keyHash}`);
   res.json({ success: true, data: { keyHash: req.params.keyHash, action: 'reactivated' } });
 }));
 
@@ -304,7 +305,7 @@ router.delete('/keys/:keyHash', requireRole('admin', 'keys:delete'), keyMutation
   }
 
   await apiKeyManager.transact(() => apiKeyManager.deleteKey(req.params.keyHash));
-  logger.info(`Admin ${req.apiKey?.substring(0, 8)}... deleted key ${req.params.keyHash}`);
+  logger.info(`Admin ${keyFingerprint(req.apiKey)} deleted key ${req.params.keyHash}`);
   res.json({ success: true, data: { keyHash: req.params.keyHash, action: 'deleted' } });
 }));
 
@@ -363,7 +364,7 @@ router.post('/cors/origins', requireRole('admin', 'cors:write'), async (req: Req
   recordComplianceAudit('cors.allowlist.change', req, 'add_cors_origin', 'success', { origin, before, after });
   eventBus.publish({
     type: 'cors-allowlist-changed',
-    payload: { origin, action: 'added', before, after, actor: req.apiKey?.substring(0, 8) || 'unknown' },
+    payload: { origin, action: 'added', before, after, actor: keyFingerprint(req.apiKey) || 'unknown' },
     timestamp: Date.now(),
   });
 
@@ -415,7 +416,7 @@ router.delete('/cors/origins', requireRole('admin', 'cors:write'), async (req: R
   recordComplianceAudit('cors.allowlist.change', req, 'remove_cors_origin', 'success', { origin, before, after });
   eventBus.publish({
     type: 'cors-allowlist-changed',
-    payload: { origin, action: 'removed', before, after, actor: req.apiKey?.substring(0, 8) || 'unknown' },
+    payload: { origin, action: 'removed', before, after, actor: keyFingerprint(req.apiKey) || 'unknown' },
     timestamp: Date.now(),
   });
 
@@ -450,7 +451,7 @@ router.post('/archival/run', requireRole('operator', 'archival:write'), async (r
     const archival = new ArchivalService(db, logger);
     const result = await archival.runOnce(dryRun);
     auditLog('archival.run', {
-      apiKeyPrefix: req.apiKey?.substring(0, 8),
+      apiKeyPrefix: keyFingerprint(req.apiKey),
       details: { ...result },
     });
     res.json({ success: true, data: result });
@@ -476,7 +477,7 @@ router.post('/archival/restore', requireRole('admin', 'archival:write'), async (
     const archival = new ArchivalService(db, logger);
     const restored = await archival.restore(file);
     auditLog('archival.restore', {
-      apiKeyPrefix: req.apiKey?.substring(0, 8),
+      apiKeyPrefix: keyFingerprint(req.apiKey),
       details: { file, restored },
     });
     res.json({ success: true, data: { restored, file: file || 'all' } });
@@ -690,13 +691,13 @@ router.post('/circuit-breakers/:source/reset', requireRole('operator', 'circuit:
     });
   }
 
-  logger.info(`Admin ${req.apiKey?.substring(0, 8)}... reset circuit breaker for ${source}`);
+  logger.info(`Admin ${keyFingerprint(req.apiKey)} reset circuit breaker for ${source}`);
   res.json({ success: true, data: { source, status: sourceCircuitBreakers.status(source) } });
 });
 
 router.post('/circuit-breakers/reset-all', requireRole('operator', 'circuit:write'), (_req: Request, res: Response) => {
   const resetCount = sourceCircuitBreakers.resetAll();
-  logger.info(`Admin ${_req.apiKey?.substring(0, 8)}... reset ${resetCount} circuit breaker(s)`);
+  logger.info(`Admin ${keyFingerprint(_req.apiKey)} reset ${resetCount} circuit breaker(s)`);
   res.json({ success: true, data: { resetCount } });
 });
 

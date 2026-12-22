@@ -8,9 +8,12 @@ import { anomalyDetector } from './price-aggregation/anomaly-detector';
 import { driftDetector } from './price-aggregation/drift-detector';
 import { AggregatedPrice, type NormalizedPrice, type OracleSourceName } from './infrastructure/types';
 import { ContractPublisher } from './contract-publishing/publisher';
+import { LeaderElector, InClusterLeaseClient } from './infrastructure/leader-election';
+import { writeAggregatedSnapshot, toStoredAggregate } from './persistence/aggregated-store';
 import { historyWriter, type HistoryRoundEntry } from './persistence/history-writer';
 import { ObservationDeduper, recordDuplicateSkip } from './persistence/observation-dedupe';
 import { appendUptimeSnapshot } from './persistence/uptime-history';
+import { saveAggregates, toStoredAggregate } from './persistence/aggregate-store';
 import { FileArchivalService } from './persistence/file-archival';
 import { RegionPriceReplicator } from './replication/region-price-replicator';
 import { RegionQuarantineManager } from './replication/region-quarantine';
@@ -187,6 +190,7 @@ let db: DatabaseClient | null = null;
 let pollSources: BaseSource[] = [];
 let shadowSourceNames = parseShadowSources(process.env.SHADOW_PROVIDER_SOURCES);
 let publisher: ContractPublisher | null = null;
+let leaderElector: LeaderElector | null = null;
 // Issue #579 — readiness flag flipped before any other shutdown step.
 let shutdownInProgress = false;
 
@@ -333,6 +337,20 @@ async function poll(signal?: AbortSignal): Promise<AggregatedPrice[]> {
     recordProviderConcentration(concentration);
   }
   pipelineStageLatencyMs.observe({ stage: 'aggregation', status: 'ok' }, performance.now() - aggregationStarted);
+
+  // Issue #1106 — persist the round's aggregates; the API serves these, not raw source rows.
+  if (aggregated.length > 0 && (!leaderElector || leaderElector.isLeader())) {
+    const stored = await tryCatchAsync(async () => {
+      if (db && db.isInitialized()) await db.appendAggregatedPrices(aggregated.map(toStoredAggregate));
+      await writeAggregatedSnapshot(aggregated);
+    });
+    if (!stored.ok) {
+      logger.error('Failed to persist aggregated prices', {
+        assetCount: aggregated.length,
+        error: stored.error instanceof Error ? stored.error.message : String(stored.error),
+      });
+    }
+  }
 
   // Dashboard series (issue #1063): per-source circuit breaker state.
   for (const [source, status] of Object.entries(sourceCircuitBreaker.getAllStatuses())) {
@@ -507,7 +525,9 @@ async function poll(signal?: AbortSignal): Promise<AggregatedPrice[]> {
   }
 
   throwIfAborted(signal);
-  if (config.soroban.contractId && publisher) {
+  if (config.soroban.contractId && publisher && leaderElector && !leaderElector.isLeader()) {
+    logger.debug('Skipping on-chain publication: not the publisher leader');
+  } else if (config.soroban.contractId && publisher) {
     const published = await tryCatchAsync(() => publisher!.publishAggregated(aggregated, { signal }));
     if (!published.ok && isAbortError(published.error, signal)) throw published.error;
     if (!published.ok) {
@@ -754,6 +774,18 @@ async function main(): Promise<void> {
   if (config.soroban.contractId) {
     publisher = new ContractPublisher();
     logger.info('Initialized process-scoped ContractPublisher');
+    if (process.env.LEADER_ELECTION_ENABLED === 'true') {
+      const activePublisher = publisher;
+      leaderElector = new LeaderElector({
+        identity: process.env.POD_NAME ?? `aggregator-${process.pid}`,
+        leaseName: process.env.LEADER_ELECTION_LEASE_NAME ?? `aggregator-publisher-${config.region.id}`,
+        leaseDurationMs: Number(process.env.LEADER_ELECTION_LEASE_MS ?? 15_000),
+        client: new InClusterLeaseClient(),
+      });
+      leaderElector.on('elected', (epoch) => activePublisher.adoptFencingEpoch(epoch));
+      leaderElector.on('deposed', () => activePublisher.relinquishLeadership());
+      await leaderElector.start();
+    }
   }
 
   await poll();
@@ -829,8 +861,8 @@ async function main(): Promise<void> {
     },
     waitForInFlightCycle: () => pollLoop.waitForIdle(config.shutdown.drainDeadlineMs),
     drainRetryQueue: async () => {
-      if (!publisher) return;
-      await publisher.shutdown();
+      if (publisher) await publisher.shutdown();
+      await leaderElector?.stop();
     },
     closeServers: async () => {
       // #583 — flush persisted daily call counters so budgets survive restarts.

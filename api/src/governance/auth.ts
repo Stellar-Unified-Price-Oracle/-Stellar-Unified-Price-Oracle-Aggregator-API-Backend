@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { IncomingMessage } from 'http';
+import { secretsEqual, keyFingerprint } from './key-fingerprint';
 import { apiKeyManager, type ApiKeyManager } from './api-key-manager';
 import { logger } from '../observability/logger';
 import { auditLog } from './audit-logger';
@@ -12,12 +13,16 @@ import {
   type CredentialPolicy,
   type PolicyContext,
 } from './credential-policy';
+import { displayPrefix, resolveTenantId } from './tenant';
 
 declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace
   namespace Express {
     interface Request {
       apiKey?: string;
+      /** Stable owner ID of the authenticated key; see governance/tenant.ts. */
+      tenantId?: string;
+      apiKeyTier?: string;
       userRole?: Role;
       /** Resolved policy scopes for the presented credential (null when unscoped). */
       credentialPolicy?: CredentialPolicy | null;
@@ -80,10 +85,10 @@ function enforcePolicy(
   if (decision.allowed) return true;
 
   const ctx = requestContext(req);
-  logger.warn(`Credential policy denied request: ${apiKey.substring(0, 8)}... (${decision.code})`);
+  logger.warn(`Credential policy denied request: ${keyFingerprint(apiKey)} (${decision.code})`);
   auditLog('auth.failure', {
     ...ctx,
-    apiKeyPrefix: apiKey.substring(0, 8),
+    apiKeyPrefix: keyFingerprint(apiKey),
     details: { reason: decision.code, path: req.path, operation: policyContext(req).operation },
   });
   res.status(403).json({
@@ -158,10 +163,10 @@ export function createAuthMiddleware(deps: AuthDependencies = {}) {
 
       const validation = manager.validateKey(apiKey);
       if (!validation.valid) {
-        logger.warn(`Invalid API key attempt: ${apiKey.substring(0, 8)}...`);
+        logger.warn(`Invalid API key attempt: ${keyFingerprint(apiKey)}`);
         auditLog('auth.failure', {
           ...ctx,
-          apiKeyPrefix: apiKey.substring(0, 8),
+          apiKeyPrefix: keyFingerprint(apiKey),
           details: { reason: 'INVALID_API_KEY', path: req.path },
         });
         res.status(401).json({
@@ -174,13 +179,15 @@ export function createAuthMiddleware(deps: AuthDependencies = {}) {
         return;
       }
 
+      req.tenantId = resolveTenantId(apiKey, validation.metadata);
+      req.apiKeyTier = validation.metadata?.tier;
       if (!enforcePolicy(req, res, apiKey, validation.metadata)) {
         return;
       }
 
       const rateLimitInfo = await manager.checkRateLimit(apiKey);
       if (!rateLimitInfo.allowed) {
-        logger.warn(`Rate limit exceeded for API key: ${apiKey.substring(0, 8)}...`);
+        logger.warn(`Rate limit exceeded for API key: ${keyFingerprint(apiKey)}`);
         res.set('Retry-After', String(rateLimitInfo.retryAfter ?? 60));
         applyRateLimitHeaders(res, rateLimitInfo.limit, 0, rateLimitInfo.resetTime, rateLimitInfo.degraded);
         res.status(429).json({
@@ -225,7 +232,7 @@ export function adminAuthMiddleware(_adminKeyPrefix: string) {
 
     const validation = apiKeyManager.validateKey(apiKey);
     if (!validation.valid) {
-      logger.warn(`Invalid admin key attempt: ${apiKey.substring(0, 8)}...`);
+      logger.warn(`Invalid admin key attempt: ${keyFingerprint(apiKey)}`);
       res.status(401).json({
         success: false,
         error: { code: 'INVALID_API_KEY', message: validation.error || 'Invalid API key' },
@@ -235,13 +242,15 @@ export function adminAuthMiddleware(_adminKeyPrefix: string) {
 
     const metadata = validation.metadata!;
     const adminApiKey = process.env.ADMIN_API_KEY ? decryptSecret(process.env.ADMIN_API_KEY) : '';
-    const role: Role = adminApiKey && adminApiKey === apiKey ? 'admin' : metadata.role;
+    const role: Role = adminApiKey && secretsEqual(adminApiKey, apiKey) ? 'admin' : metadata.role;
 
     if (!isRole(role)) {
       denyAuthorization(req, res, 'unknown_role', 'API key has an unknown role and cannot be authorized');
       return;
     }
 
+    req.tenantId = resolveTenantId(apiKey, metadata);
+    req.apiKeyTier = metadata.tier;
     if (!enforcePolicy(req, res, apiKey, metadata)) {
       return;
     }
@@ -273,6 +282,8 @@ export function createOptionalAuthMiddleware(deps: AuthDependencies = {}) {
         return;
       }
 
+      req.tenantId = resolveTenantId(apiKey, validation.metadata);
+      req.apiKeyTier = validation.metadata?.tier;
       if (!enforcePolicy(req, res, apiKey, validation.metadata)) {
         return;
       }

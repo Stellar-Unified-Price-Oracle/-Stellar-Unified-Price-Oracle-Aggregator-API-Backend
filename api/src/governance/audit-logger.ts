@@ -73,6 +73,8 @@ export interface AuditEntry {
   timestamp: string;
   ip: string;
   userAgent: string;
+  /** Stable owner ID of the caller; `apiKeyPrefix` is display only. */
+  tenantId?: string;
   apiKeyPrefix: string;
   keyId?: string;
   writerId?: string;
@@ -236,6 +238,7 @@ function canonicalPayload(entry: Partial<AuditEntry>, previousHmac: string): str
   if (entry.timestamp !== undefined) payload.timestamp = entry.timestamp;
   if (entry.ip !== undefined) payload.ip = entry.ip;
   if (entry.userAgent !== undefined) payload.userAgent = entry.userAgent;
+  if (entry.tenantId !== undefined) payload.tenantId = entry.tenantId;
   if (entry.apiKeyPrefix !== undefined) payload.apiKeyPrefix = entry.apiKeyPrefix;
   if (entry.keyId !== undefined) payload.keyId = entry.keyId;
   if (entry.writerId !== undefined) payload.writerId = entry.writerId;
@@ -708,6 +711,7 @@ export function auditLog(
   context: {
     ip?: string;
     userAgent?: string;
+    tenantId?: string;
     apiKeyPrefix?: string;
     details?: Record<string, unknown>;
     prevState?: Record<string, unknown>;
@@ -729,6 +733,7 @@ export function auditLog(
     timestamp: new Date().toISOString(),
     ip: context.ip || 'unknown',
     userAgent: context.userAgent || 'unknown',
+    ...(context.tenantId && { tenantId: context.tenantId }),
     apiKeyPrefix: context.apiKeyPrefix || 'unknown',
     keyId: state.currentKeyId,
     writerId,

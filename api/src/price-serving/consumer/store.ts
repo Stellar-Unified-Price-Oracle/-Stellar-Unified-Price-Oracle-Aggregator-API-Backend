@@ -146,7 +146,7 @@ export function resetForTesting(): void {
 }
 
 export function exportUsage(
-  keyPrefix: string,
+  tenantId: string,
   from?: number,
   to?: number,
 ): {
@@ -161,7 +161,7 @@ export function exportUsage(
 
   const events = usageAnalytics['events'] as unknown as UsageEvent[];
   const filtered = events.filter(
-    (e) => e.apiKeyPrefix === keyPrefix && e.timestamp >= fromMs && e.timestamp <= toMs,
+    (e) => e.tenantId === tenantId && e.timestamp >= fromMs && e.timestamp <= toMs,
   );
 
   const byEndpoint: Record<string, number> = {};

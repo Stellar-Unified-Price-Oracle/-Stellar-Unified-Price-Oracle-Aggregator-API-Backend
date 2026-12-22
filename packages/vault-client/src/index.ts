@@ -41,6 +41,7 @@ export interface VaultConfig {
 
 export interface ApiKeyEntry {
   keyHash: string;
+  tenantId?: string;
   keyPrefix: string;
   key: string;
   tier: string;
@@ -56,6 +57,7 @@ export interface WebhookSecretEntry {
   webhookId: string;
   secret: string;
   verificationKey?: string;
+  tenantId?: string;
   apiKeyPrefix: string;
   createdAt: number;
 }
@@ -245,23 +247,23 @@ export class VaultClient {
   // ── Webhook secret management ──────────────────────────────────────────────
 
   /**
-   * Load webhook secrets for a given API key prefix.
-   * Stored at `secret/data/webhooks/<apiKeyPrefix>`.
+   * Load webhook secrets for a given tenant.
+   * Stored at `secret/data/webhooks/<tenantId>`.
    */
-  async loadWebhookSecrets(apiKeyPrefix: string): Promise<Record<string, WebhookSecretEntry> | null> {
+  async loadWebhookSecrets(tenantId: string): Promise<Record<string, WebhookSecretEntry> | null> {
     return this.readSecret<Record<string, WebhookSecretEntry>>(
-      `secret/data/webhooks/${apiKeyPrefix}`,
+      `secret/data/webhooks/${tenantId}`,
     );
   }
 
   /**
    * Store a webhook secret entry.
    */
-  async saveWebhookSecret(apiKeyPrefix: string, entry: WebhookSecretEntry): Promise<void> {
-    const existing = (await this.loadWebhookSecrets(apiKeyPrefix)) ?? {};
+  async saveWebhookSecret(tenantId: string, entry: WebhookSecretEntry): Promise<void> {
+    const existing = (await this.loadWebhookSecrets(tenantId)) ?? {};
     existing[entry.webhookId] = entry;
     await this.writeSecret(
-      `secret/data/webhooks/${apiKeyPrefix}`,
+      `secret/data/webhooks/${tenantId}`,
       existing as unknown as Record<string, unknown>,
     );
   }
@@ -269,14 +271,14 @@ export class VaultClient {
   /**
    * Remove a webhook secret.
    */
-  async deleteWebhookSecret(apiKeyPrefix: string, webhookId: string): Promise<void> {
-    const existing = (await this.loadWebhookSecrets(apiKeyPrefix)) ?? {};
+  async deleteWebhookSecret(tenantId: string, webhookId: string): Promise<void> {
+    const existing = (await this.loadWebhookSecrets(tenantId)) ?? {};
     delete existing[webhookId];
     if (Object.keys(existing).length === 0) {
-      await this.deleteSecret(`secret/data/webhooks/${apiKeyPrefix}`);
+      await this.deleteSecret(`secret/data/webhooks/${tenantId}`);
     } else {
       await this.writeSecret(
-        `secret/data/webhooks/${apiKeyPrefix}`,
+        `secret/data/webhooks/${tenantId}`,
         existing as unknown as Record<string, unknown>,
       );
     }

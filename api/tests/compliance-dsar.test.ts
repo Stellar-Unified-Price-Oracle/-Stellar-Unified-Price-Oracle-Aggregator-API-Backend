@@ -23,6 +23,7 @@ import complianceRouter, {
 } from '../src/governance/compliance';
 import { FileDsarStore } from '../src/governance/dsar-store';
 import { apiKeyManager } from '../src/governance/api-key-manager';
+import { resolveTenantId } from '../src/governance/tenant';
 
 describe('Data-subject requests (DSAR)', () => {
   let app: Express;
@@ -66,9 +67,9 @@ describe('Data-subject requests (DSAR)', () => {
 
     expect(res.status).toBe(202);
     expect(res.body.data.request.status).toBe('received');
-    expect(res.body.data.request.owner).toBe(operatorKey.substring(0, 8));
+    expect(res.body.data.request.owner).toBe(resolveTenantId(operatorKey));
     expect(res.body.data.request.history).toEqual([
-      expect.objectContaining({ from: 'created', to: 'received', actor: operatorKey.substring(0, 8) }),
+      expect.objectContaining({ from: 'created', to: 'received', actor: resolveTenantId(operatorKey) }),
     ]);
 
     const audit = fs.readFileSync(auditPath, 'utf8');
@@ -283,6 +284,6 @@ describe('Data-subject requests (DSAR)', () => {
     expect(ids).toContain(requestId);
     expect(ids).toContain('external-replica-request');
     const own = (listed.body.data.requests as Array<{ id: string; owner: string }>).find((r) => r.id === requestId)!;
-    expect(own.owner).toBe(operatorKey.substring(0, 8));
+    expect(own.owner).toBe(resolveTenantId(operatorKey));
   });
 });
