@@ -3,6 +3,7 @@ import { Router, Request, Response } from 'express';
 import { exportUsage, recordUsageEvent } from './store';
 import { authMiddleware } from '../../governance/auth';
 import { v2Ok, v2Fail } from '../../infrastructure/response';
+import { displayPrefix, tenantOf } from '../../governance/tenant';
 
 const router = Router();
 
@@ -17,7 +18,7 @@ const UsageExportQuerySchema = z.object({
 });
 
 // GET /consumer/usage/export — privacy-safe usage export (#716)
-// Returns only the authenticated caller's usage, keyed by their API key prefix.
+// Returns only the authenticated caller's usage, keyed by their tenant ID.
 router.get('/', async (req: Request, res: Response) => {
   const parsed = UsageExportQuerySchema.safeParse(req.query);
   if (!parsed.success) {
@@ -30,8 +31,8 @@ router.get('/', async (req: Request, res: Response) => {
     return res.status(401).json(v2Fail({ code: 'MISSING_API_KEY', message: 'API key required' }));
   }
 
-  const keyPrefix = apiKey.substring(0, 8);
-  const exported = exportUsage(keyPrefix, from, to);
+  const keyPrefix = displayPrefix(apiKey);
+  const exported = exportUsage(tenantOf(req), from, to);
 
   const windowStart = from ?? Math.floor((Date.now() - 24 * 60 * 60 * 1000) / 1000);
   const windowEnd = to ?? Math.floor(Date.now() / 1000);
@@ -75,7 +76,7 @@ export function recordUsage(req: Request, res: Response, next: () => void): void
     recordUsageEvent({
       endpoint: req.route ? req.baseUrl + req.route.path : req.path,
       method: req.method,
-      apiKeyPrefix: apiKey.substring(0, 8),
+      tenantId: tenantOf(req),
       asset: asset ? asset.toUpperCase() : undefined,
       status: res.statusCode,
       timestamp: Date.now(),

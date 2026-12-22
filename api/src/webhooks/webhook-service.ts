@@ -20,6 +20,9 @@ import {
   webhookJobsDroppedTotal,
   webhookQueueDepth,
 } from '../observability/metrics';
+import { apiKeyManager } from '../governance/api-key-manager';
+import { displayPrefix } from '../governance/tenant';
+import { attributeLegacyRecord, needsAttribution } from './tenant-migration';
 
 export type { DeadLetterEntry, DeliveryQuery } from './webhook-store';
 
@@ -37,6 +40,8 @@ export interface WebhookTrigger {
 export interface WebhookRegistration {
   id: string;
   url: string;
+  tenantId: string;
+  /** Display only; never used for ownership. */
   apiKeyPrefix: string;
   trigger: WebhookTrigger;
   /** Per-registration HMAC secret. Returned exactly once, in the registration response. */
@@ -181,7 +186,7 @@ class WebhookService {
     await this.flush();
     try {
       await this.store.init();
-      const records = await this.store.listRegistrations();
+      const records = await this.attributeLegacyRecords();
       this.mergeIntoMirror(records);
       await this.store.prune();
       this.storeWarned = false;
@@ -213,7 +218,7 @@ class WebhookService {
   private async refreshFromStore(): Promise<void> {
     try {
       await this.flush();
-      const records = await this.store.listRegistrations();
+      const records = await this.attributeLegacyRecords();
       this.mergeIntoMirror(records);
       this.storeWarned = false;
     } catch (err) {
@@ -224,7 +229,59 @@ class WebhookService {
     }
   }
 
-  private mergeIntoMirror(records: Awaited<ReturnType<WebhookStore['listRegistrations']>>): void {
+  /**
+   * Gives every record written under the old key-prefix ownership a tenant, or
+   * quarantines it. Quarantined registrations stay in the store but are never
+   * served or delivered. Returns the registrations that have an owner.
+   */
+  private async attributeLegacyRecords(): Promise<WebhookRegistration[]> {
+    const registrations = await this.store.listRegistrations();
+    const deadLetters = await this.store.listDeadLetters();
+    const pending =
+      registrations.filter(needsAttribution).length + deadLetters.filter(needsAttribution).length;
+    const keys = pending > 0 ? apiKeyManager.getAllKeys() : [];
+
+    if (pending > 0 && keys.length === 0) {
+      logger.warn(`${pending} legacy webhook records withheld: no API keys are loaded to attribute them`);
+    } else if (pending > 0) {
+      let quarantined = 0;
+      const owners = new Map<string, string>();
+      for (const record of registrations) {
+        if (needsAttribution(record)) {
+          const tenantId = attributeLegacyRecord(record, keys);
+          if (tenantId) record.tenantId = tenantId;
+          else {
+            record.quarantinedAt = Date.now();
+            quarantined += 1;
+          }
+          await this.store.saveRegistration(record);
+        }
+        if (record.tenantId) owners.set(record.id, record.tenantId);
+      }
+      const known = new Set(registrations.map((record) => record.id));
+      for (const entry of deadLetters) {
+        if (!needsAttribution(entry)) continue;
+        const tenantId = known.has(entry.webhookId)
+          ? owners.get(entry.webhookId)
+          : attributeLegacyRecord(entry, keys);
+        if (tenantId) entry.tenantId = tenantId;
+        else {
+          entry.quarantinedAt = Date.now();
+          quarantined += 1;
+        }
+        await this.store.updateDeadLetter(entry);
+      }
+      logger.warn(`Migrated ${pending} legacy webhook records to tenant ownership; ${quarantined} quarantined`);
+    }
+
+    return registrations.flatMap((record) =>
+      record.tenantId && !record.quarantinedAt
+        ? [{ ...record, tenantId: record.tenantId, circuit: 'closed' as const }]
+        : [],
+    );
+  }
+
+  private mergeIntoMirror(records: WebhookRegistration[]): void {
     const next = new Map<string, WebhookRegistration>();
     for (const record of records) {
       const existing = this.webhooks.get(record.id);
@@ -264,14 +321,16 @@ class WebhookService {
 
   register(
     url: string,
-    apiKeyPrefix: string,
+    tenantId: string,
     trigger: WebhookTrigger,
+    apiKeyPrefix: string = displayPrefix(tenantId),
   ): WebhookRegistration {
-    validateOutboundUrl(url, webhookSsrfPolicy(apiKeyPrefix));
+    validateOutboundUrl(url, webhookSsrfPolicy(tenantId, apiKeyPrefix));
     const secret = crypto.randomBytes(32).toString('hex');
     const webhook: WebhookRegistration = {
       id: randomUUID(),
       url,
+      tenantId,
       apiKeyPrefix,
       trigger,
       secret,
@@ -296,9 +355,10 @@ class WebhookService {
     try {
       const vault = getVaultClient();
       if (!vault.isInitialized()) return;
-      await vault.saveWebhookSecret(webhook.apiKeyPrefix, {
+      await vault.saveWebhookSecret(webhook.tenantId, {
         webhookId: webhook.id,
         secret: webhook.secret,
+        tenantId: webhook.tenantId,
         apiKeyPrefix: webhook.apiKeyPrefix,
         createdAt: webhook.createdAt,
       });
@@ -307,9 +367,9 @@ class WebhookService {
     }
   }
 
-  list(apiKeyPrefix?: string): WebhookRegistration[] {
+  list(tenantId?: string): WebhookRegistration[] {
     const all = Array.from(this.webhooks.values());
-    return apiKeyPrefix ? all.filter((w) => w.apiKeyPrefix === apiKeyPrefix) : all;
+    return tenantId ? all.filter((w) => w.tenantId === tenantId) : all;
   }
 
   get(id: string): WebhookRegistration | undefined {
@@ -337,7 +397,7 @@ class WebhookService {
     try {
       const vault = getVaultClient();
       if (!vault.isInitialized()) return;
-      await vault.deleteWebhookSecret(webhook.apiKeyPrefix, webhook.id);
+      await vault.deleteWebhookSecret(webhook.tenantId, webhook.id);
     } catch {
       // Vault cleanup is best-effort
     }
@@ -366,9 +426,9 @@ class WebhookService {
     }
   }
 
-  async listDeadLetters(apiKeyPrefix?: string): Promise<DeadLetterEntry[]> {
+  async listDeadLetters(tenantId?: string): Promise<DeadLetterEntry[]> {
     try {
-      return await this.store.listDeadLetters(apiKeyPrefix);
+      return await this.store.listDeadLetters(tenantId);
     } catch (err) {
       logger.warn('Webhook dead-letter store unreachable', err);
       return [];
@@ -614,6 +674,7 @@ class WebhookService {
     const entry: DeadLetterEntry = {
       id: randomUUID(),
       webhookId: webhook.id,
+      tenantId: webhook.tenantId,
       apiKeyPrefix: webhook.apiKeyPrefix,
       url: webhook.url,
       trigger: webhook.trigger,

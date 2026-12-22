@@ -252,6 +252,7 @@ export function denyAuthorization(
   auditLog('authz.denied', {
     ip: req.ip,
     userAgent: req.headers?.['user-agent'],
+    tenantId: callerIdentity(req).tenantId,
     apiKeyPrefix: keyPrefix,
     details: { reason, role, route, ...extra },
   });

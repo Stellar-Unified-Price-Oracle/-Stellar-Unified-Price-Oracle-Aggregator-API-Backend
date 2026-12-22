@@ -44,6 +44,8 @@ export const SCOPE_WILDCARD = '*';
 
 export interface ApiKeyMetadata {
   keyHash: string;
+  /** Owner ID carried across rotations; absent means the key hash is the ID. */
+  tenantId?: string;
   /** Non-secret leading segment of the key, kept for display in admin listings */
   keyPrefix: string;
   createdAt: number;
@@ -417,6 +419,7 @@ export class ApiKeyManager {
     const newMetadata: ApiKeyMetadata = {
       ...metadata,
       keyHash: newHash,
+      tenantId: metadata.tenantId ?? oldKeyHash,
       keyPrefix: newKey.substring(0, 12),
       createdAt: Date.now(),
       lastUsed: null,
@@ -463,12 +466,13 @@ export class ApiKeyManager {
     return this.keys.get(keyHash) || null;
   }
 
-  getAllKeys(): Array<{ keyPrefix: string; keyHash: string; createdAt: number; lastUsed: number | null; requestCount: number; isActive: boolean; rateLimitPerMin: number; tier: KeyTier; role: Role; scopes?: string[]; description?: string; policy?: KeyPolicyScope }> {
+  getAllKeys(): Array<{ keyPrefix: string; keyHash: string; tenantId?: string; createdAt: number; lastUsed: number | null; requestCount: number; isActive: boolean; rateLimitPerMin: number; tier: KeyTier; role: Role; scopes?: string[]; description?: string; policy?: KeyPolicyScope }> {
     // The non-secret display prefix is returned as-is (no ellipsis suffix) so
     // consumers can match keys by prefix without string munging.
     return Array.from(this.keys.values()).map((m) => ({
       keyPrefix: m.keyPrefix,
       keyHash: m.keyHash,
+      tenantId: m.tenantId,
       createdAt: m.createdAt,
       lastUsed: m.lastUsed,
       requestCount: m.requestCount,
@@ -667,6 +671,7 @@ export class ApiKeyManager {
     for (const [hash, meta] of this.keys) {
       result[hash] = {
         keyHash: meta.keyHash,
+        tenantId: meta.tenantId,
         keyPrefix: meta.keyPrefix,
         key: '',
         tier: meta.tier,
@@ -703,6 +708,7 @@ export class ApiKeyManager {
       (entry.key && entry.key.length >= 12 ? entry.key.substring(0, 12) : entry.keyHash.substring(0, 12));
     return {
       keyHash: entry.keyHash,
+      tenantId: entry.tenantId,
       keyPrefix,
       createdAt: typeof entry.createdAt === 'number' ? entry.createdAt : Date.now(),
       lastUsed: null,

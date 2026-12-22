@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import type { ApiPrice, HistoricalPriceEntry } from '@stellar-oracle/types';
+import type { AggregatedPrice, ApiPrice, HistoricalPriceEntry, OracleSourceName } from '@stellar-oracle/types';
 import { DatabaseClient, type PriceHistory } from '../infrastructure/database';
 import { decrypt, encrypt, isEncrypted, isEncryptionConfigured } from '../governance/crypto';
 import { decodeCursor } from './pagination';
@@ -300,6 +300,7 @@ export async function readRawSourcePrices(): Promise<ApiPrice[]> {
         price: p.price,
         decimals: p.decimals,
         source: p.source,
+        sources: [p.source as OracleSourceName],
         timestamp: p.timestamp,
         consistency: priceConsistencyMetadata('live-prices', p.timestamp),
       }));

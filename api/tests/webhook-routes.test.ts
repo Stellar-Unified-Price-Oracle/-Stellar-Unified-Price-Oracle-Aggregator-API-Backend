@@ -7,7 +7,7 @@ import { webhookService } from '../src/webhooks/webhook-service';
 import type { WebhookTrigger } from '../src/webhooks/webhook-service';
 
 const API_KEY = 'route-key-abcdef123456';
-const PREFIX = API_KEY.substring(0, 8);
+const PREFIX = API_KEY.substring(0, 12);
 
 const trigger: WebhookTrigger = { type: 'threshold', asset: 'XLM', value: 5 };
 

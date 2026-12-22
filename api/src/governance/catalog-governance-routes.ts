@@ -62,6 +62,7 @@ import {
   EmergencyActionRegistry,
   type EmergencyActionStatus,
 } from './emergency-actions';
+import { callerIdentity, tenantOf } from './tenant';
 
 const ADMIN_KEY_PREFIX = process.env.ADMIN_KEY_PREFIX || 'admin_';
 
@@ -214,7 +215,7 @@ const DEFAULT_COST_MODEL: ImpactCostModel = {
  * another. Deployments must issue a distinct admin credential per reviewer.
  */
 function actorOf(req: Request): string {
-  return req.apiKey?.substring(0, 16) || 'anonymous';
+  return tenantOf(req);
 }
 
 function messageOf(err: unknown): string {

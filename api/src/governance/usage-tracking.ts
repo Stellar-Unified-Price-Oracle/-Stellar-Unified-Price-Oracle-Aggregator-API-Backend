@@ -6,7 +6,7 @@ import { keyFingerprint } from './key-fingerprint';
 interface UsageRecord {
   endpoint: string;
   method: string;
-  apiKeyPrefix: string;
+  tenantId: string;
   asset?: string;
   status: number;
   timestamp: number;
@@ -25,7 +25,7 @@ export function usageTrackingMiddleware(req: Request, res: Response, next: NextF
     const record: UsageRecord = {
       endpoint: req.route ? req.baseUrl + req.route.path : req.path,
       method: req.method,
-      apiKeyPrefix,
+      tenantId: tenantOf(req),
       asset: asset ? asset.toUpperCase() : undefined,
       status: res.statusCode,
       timestamp: Date.now(),

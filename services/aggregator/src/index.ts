@@ -13,6 +13,7 @@ import { writeAggregatedSnapshot, toStoredAggregate } from './persistence/aggreg
 import { historyWriter, type HistoryRoundEntry } from './persistence/history-writer';
 import { ObservationDeduper, recordDuplicateSkip } from './persistence/observation-dedupe';
 import { appendUptimeSnapshot } from './persistence/uptime-history';
+import { saveAggregates, toStoredAggregate } from './persistence/aggregate-store';
 import { FileArchivalService } from './persistence/file-archival';
 import { RegionPriceReplicator } from './replication/region-price-replicator';
 import { RegionQuarantineManager } from './replication/region-quarantine';

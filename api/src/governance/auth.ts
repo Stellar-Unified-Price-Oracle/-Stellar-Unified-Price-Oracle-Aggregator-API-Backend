@@ -13,12 +13,16 @@ import {
   type CredentialPolicy,
   type PolicyContext,
 } from './credential-policy';
+import { displayPrefix, resolveTenantId } from './tenant';
 
 declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace
   namespace Express {
     interface Request {
       apiKey?: string;
+      /** Stable owner ID of the authenticated key; see governance/tenant.ts. */
+      tenantId?: string;
+      apiKeyTier?: string;
       userRole?: Role;
       /** Resolved policy scopes for the presented credential (null when unscoped). */
       credentialPolicy?: CredentialPolicy | null;
@@ -175,6 +179,8 @@ export function createAuthMiddleware(deps: AuthDependencies = {}) {
         return;
       }
 
+      req.tenantId = resolveTenantId(apiKey, validation.metadata);
+      req.apiKeyTier = validation.metadata?.tier;
       if (!enforcePolicy(req, res, apiKey, validation.metadata)) {
         return;
       }
@@ -243,6 +249,8 @@ export function adminAuthMiddleware(_adminKeyPrefix: string) {
       return;
     }
 
+    req.tenantId = resolveTenantId(apiKey, metadata);
+    req.apiKeyTier = metadata.tier;
     if (!enforcePolicy(req, res, apiKey, metadata)) {
       return;
     }
@@ -274,6 +282,8 @@ export function createOptionalAuthMiddleware(deps: AuthDependencies = {}) {
         return;
       }
 
+      req.tenantId = resolveTenantId(apiKey, validation.metadata);
+      req.apiKeyTier = validation.metadata?.tier;
       if (!enforcePolicy(req, res, apiKey, validation.metadata)) {
         return;
       }

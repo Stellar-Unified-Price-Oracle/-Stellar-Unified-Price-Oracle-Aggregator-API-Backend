@@ -2,6 +2,7 @@ import type { StoredAggregate } from './aggregated-store';
 import { Pool, PoolClient } from 'pg';
 import { Logger } from 'winston';
 import { config } from '../infrastructure/config';
+import type { StoredAggregate } from './aggregate-store';
 
 export interface PriceHistory {
   id?: number;
@@ -203,6 +204,19 @@ export class DatabaseClient {
     }
 
     throw lastError;
+  }
+
+  /** Keep only the newest aggregate per asset. */
+  async saveAggregate(aggregate: StoredAggregate): Promise<void> {
+    if (!this.initialized) throw new Error('Database not initialized');
+    await this.pool.query(
+      `INSERT INTO price_aggregates (asset, computed_at, payload)
+       VALUES ($1, $2, $3)
+       ON CONFLICT (asset) DO UPDATE
+         SET computed_at = EXCLUDED.computed_at, payload = EXCLUDED.payload
+         WHERE price_aggregates.computed_at <= EXCLUDED.computed_at`,
+      [aggregate.asset, aggregate.computedAt ?? Math.floor(Date.now() / 1000), JSON.stringify(aggregate)],
+    );
   }
 
   async getHistoricalPrices(

@@ -13,17 +13,15 @@ export function buildPriceProvenance(
   const asset = String(price.asset || '').toUpperCase();
   const sources: OracleSourceName[] = Array.isArray(price.sources)
     ? (price.sources as OracleSourceName[])
-    : [(price.source as OracleSourceName) || 'chainlink'];
+    : price.source
+      ? [price.source as OracleSourceName]
+      : [];
   const timestamp = Number(price.timestamp) || 0;
-  const observedAt =
-    price.observedAt !== undefined ? Number(price.observedAt) : null;
-  const fetchedAt =
-    price.fetchedAt !== undefined ? Number(price.fetchedAt) : null;
+  const observedAt = price.observedAt == null ? null : Number(price.observedAt);
+  const fetchedAt = price.fetchedAt == null ? null : Number(price.fetchedAt);
 
   // ageVerified only when every contributing source reported its own observation time
-  const ageVerified = sources.every(
-    () => price.observedAt !== undefined && price.observedAt !== null,
-  );
+  const ageVerified = sources.length > 0 && observedAt !== null && price.ageVerified !== false;
 
   const lineage = createLineageForPrice(
     {
@@ -46,7 +44,7 @@ export function buildPriceProvenance(
     catalogVersion: DEFAULT_CATALOG_VERSION,
     aggregationPolicy: {
       strategy: AGGREGATION_STRATEGY,
-      sourceCount: sources.length,
+      sourceCount: sources.length > 0 ? sources.length : null,
       minSources: AGGREGATION_MIN_SOURCES,
     },
     sourceSet: sources,

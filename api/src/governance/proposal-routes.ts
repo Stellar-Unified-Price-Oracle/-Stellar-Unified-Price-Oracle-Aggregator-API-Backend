@@ -89,7 +89,7 @@ function messageOf(err: unknown): string {
 function callerAddress(req: Request): string {
   // In production, the caller's Stellar address would be derived from their
   // authenticated session or provided explicitly in the request body.
-  return (req.body?.caller as string) || req.apiKey?.substring(0, 16) || 'anonymous';
+  return (req.body?.caller as string) || tenantOf(req);
 }
 
 // ── Multi-sig configuration ──────────────────────────────────────────────────

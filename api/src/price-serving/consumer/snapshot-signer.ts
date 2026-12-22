@@ -6,8 +6,11 @@ import { v2Ok, v2Fail } from '../../infrastructure/response';
 import { SignedPriceSnapshot, TRUSTED_KEYS } from '../snapshot-verifier';
 import { feedCatalogService } from '../../feeds/feed-service';
 import { parseCanonicalAssetId } from '../../feeds/asset-identity';
+import { assetParam, formatValidationResponse } from '../validation';
 
 const router = Router();
+
+router.param('asset', assetParam((error) => v2Fail(formatValidationResponse(error).error)));
 
 const CURRENT_KEY_ID = 'oracle-v1-primary';
 const SCHEMA_VERSION = 2;
@@ -55,7 +58,7 @@ function findPolicyForAsset(asset: string) {
 }
 
 router.get('/:asset', authMiddleware, async (req: Request, res: Response) => {
-  const asset = req.params.asset.toUpperCase();
+  const asset = req.params.asset;
   const allPrices = await readAssetPrices();
   const prices = allPrices.filter((p) => p.asset === asset);
   if (!prices || prices.length === 0) {

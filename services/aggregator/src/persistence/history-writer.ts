@@ -94,7 +94,7 @@ async function readIfExists(filePath: string): Promise<string | null> {
   }
 }
 
-async function writeAtomicAsync(filePath: string, payload: string): Promise<void> {
+export async function writeAtomicAsync(filePath: string, payload: string): Promise<void> {
   const dir = path.dirname(filePath);
   await fsp.mkdir(dir, { recursive: true });
   const tmpPath = path.join(dir, `.${path.basename(filePath)}.${process.pid}.${Date.now()}.tmp`);

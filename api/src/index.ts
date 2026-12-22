@@ -11,6 +11,7 @@ import { requestLogger } from './observability/request-logger';
 import { requestIdMiddleware } from './observability/request-id';
 import { errorHandler, notFoundHandler } from './infrastructure/error';
 import { metricsMiddleware, metricsHandler, serviceStartupDurationMs } from './observability/metrics';
+import { metricsAuthMiddleware } from './observability/metrics-auth';
 import { authMiddleware, optionalAuthMiddleware } from './governance/auth';
 import { sanitizeInputs } from './governance/sanitization';
 import { httpsRedirect, hstsHeaders } from './infrastructure/https';
@@ -272,7 +273,7 @@ app.use('/api/events', eventRoutes);
 
 // Documentation and metrics
 app.use('/api/v1/docs', swaggerUi.serve, swaggerUi.setup(swaggerSpec));
-app.get('/metrics', metricsHandler);
+app.get('/metrics', metricsAuthMiddleware, metricsHandler);
 
 // Governance dashboard
 app.use('/portal/governance', express.static(path.join(__dirname, '..', 'public', 'governance')));

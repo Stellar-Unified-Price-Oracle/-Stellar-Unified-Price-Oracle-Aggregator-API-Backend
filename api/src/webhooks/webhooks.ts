@@ -49,10 +49,11 @@ function keyPrefixOf(req: Request): string {
 
 function publicView(
   webhook: WebhookRegistration,
-): Omit<WebhookRegistration, 'secret' | 'verificationKey'> {
+): Omit<WebhookRegistration, 'secret' | 'verificationKey' | 'tenantId'> {
   const view = { ...webhook };
   delete (view as Partial<WebhookRegistration>).secret;
   delete (view as Partial<WebhookRegistration>).verificationKey;
+  delete (view as Partial<WebhookRegistration>).tenantId;
   return view;
 }
 
@@ -69,8 +70,9 @@ router.post('/', (req: Request, res: Response) => {
   try {
     webhook = webhookService.register(
       parsed.data.url,
-      keyPrefixOf(req),
+      tenantOf(req),
       { ...parsed.data.trigger, asset: parsed.data.trigger.asset.toUpperCase() },
+      displayPrefix(req.apiKey ?? ''),
     );
   } catch (err) {
     if (!isSsrfError(err)) throw err;
@@ -103,7 +105,7 @@ router.post('/', (req: Request, res: Response) => {
 });
 
 router.get('/', (req: Request, res: Response) => {
-  const data = webhookService.list(keyPrefixOf(req)).map((w: WebhookRegistration) => withLinks(publicView(w), links.webhook(w.id)));
+  const data = webhookService.list(tenantOf(req)).map((w: WebhookRegistration) => withLinks(publicView(w), links.webhook(w.id)));
   res.json({ success: true, data, _links: links.root() });
 });
 
@@ -132,13 +134,13 @@ router.get('/verification-key', (_req: Request, res: Response) => {
 });
 
 router.get('/dead-letters', asyncRoute(async (req, res) => {
-  const data = await webhookService.listDeadLetters(keyPrefixOf(req));
+  const data = await webhookService.listDeadLetters(tenantOf(req));
   res.json({ success: true, data, _links: links.root() });
 }));
 
 router.get('/dead-letters/:id', asyncRoute(async (req, res) => {
   const entry = await webhookService.getDeadLetter(req.params.id);
-  if (!entry || entry.apiKeyPrefix !== keyPrefixOf(req)) {
+  if (!entry || entry.tenantId !== tenantOf(req)) {
     notFound(res);
     return;
   }
@@ -160,7 +162,7 @@ router.post('/dead-letters/:id/replay', asyncRoute(async (req, res) => {
   }
 
   const existing = await webhookService.getDeadLetter(req.params.id);
-  if (!existing || existing.apiKeyPrefix !== keyPrefixOf(req)) {
+  if (!existing || existing.tenantId !== tenantOf(req)) {
     notFound(res);
     return;
   }
@@ -183,7 +185,7 @@ router.post('/dead-letters/:id/replay', asyncRoute(async (req, res) => {
 
 router.get('/:id', (req: Request, res: Response) => {
   const webhook = webhookService.get(req.params.id);
-  if (!webhook || webhook.apiKeyPrefix !== keyPrefixOf(req)) {
+  if (!webhook || webhook.tenantId !== tenantOf(req)) {
     notFound(res);
     return;
   }
@@ -192,7 +194,7 @@ router.get('/:id', (req: Request, res: Response) => {
 
 router.delete('/:id', (req: Request, res: Response) => {
   const webhook = webhookService.get(req.params.id);
-  if (!webhook || webhook.apiKeyPrefix !== keyPrefixOf(req)) {
+  if (!webhook || webhook.tenantId !== tenantOf(req)) {
     notFound(res);
     return;
   }
@@ -202,7 +204,7 @@ router.delete('/:id', (req: Request, res: Response) => {
 
 router.get('/:id/deliveries', asyncRoute(async (req, res) => {
   const webhook = webhookService.get(req.params.id);
-  if (!webhook || webhook.apiKeyPrefix !== keyPrefixOf(req)) {
+  if (!webhook || webhook.tenantId !== tenantOf(req)) {
     notFound(res);
     return;
   }

@@ -15,6 +15,7 @@ import {
   type DsarStatus,
   type DsarStore,
 } from './dsar-store';
+import { tenantOf } from './tenant';
 
 type AuditResult = 'success' | 'failure' | 'denied';
 
