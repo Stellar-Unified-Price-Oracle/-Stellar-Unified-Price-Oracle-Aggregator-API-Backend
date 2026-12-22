@@ -344,6 +344,13 @@ export const historyFileReadFailuresTotal = new client.Counter({
 });
 register.registerMetric(historyFileReadFailuresTotal);
 
+export const dataSourceFallbacksTotal = new client.Counter({
+  name: 'api_data_source_fallbacks_total',
+  help: 'Reads that fell back from the primary backend, labelled by failed backend and operation',
+  labelNames: ['backend', 'operation'],
+});
+register.registerMetric(dataSourceFallbacksTotal);
+
 export const auditAppendsTotal = new client.Counter({
   name: 'audit_log_appends_total',
   help: 'Total audit log append attempts by outcome',

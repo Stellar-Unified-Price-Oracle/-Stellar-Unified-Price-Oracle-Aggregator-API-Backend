@@ -187,6 +187,13 @@ export const config = {
     replayMaxBytes: parseInt(process.env.WS_REPLAY_MAX_BYTES || '262144', 10),
     replayRateLimit: parseInt(process.env.WS_REPLAY_RATE_LIMIT || '10', 10),
     replayRateWindowMs: parseInt(process.env.WS_REPLAY_RATE_WINDOW_MS || '60000', 10),
+    maxSubscriptionsPerConnection: parseInt(process.env.WS_MAX_SUBSCRIPTIONS_PER_CONNECTION || '100', 10),
+    controlRateLimit: parseInt(process.env.WS_CONTROL_RATE_LIMIT || '30', 10),
+    controlRateWindowMs: parseInt(process.env.WS_CONTROL_RATE_WINDOW_MS || '10000', 10),
+    catalogAssets: (process.env.WS_CATALOG_ASSETS || 'XLM,USDC,EURC,BTC,ETH,AQUA,USDT,YXLM,YUSDC')
+      .split(',')
+      .map((a) => a.trim().toUpperCase())
+      .filter(Boolean),
   },
   // Encryption at rest for sensitive config + historical data (issue #41).
   encryption: {

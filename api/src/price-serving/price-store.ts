@@ -7,7 +7,8 @@ import { decodeCursor } from './pagination';
 import { AppError } from '../infrastructure/app-error';
 import { ErrorCode } from '../infrastructure/catalog';
 import { logger } from '../observability/logger';
-import { historyFileReadFailuresTotal } from '../observability/metrics';
+import { dataSourceFallbacksTotal, historyFileReadFailuresTotal } from '../observability/metrics';
+import { requestContext } from '../observability/request-id';
 import {
   CONSISTENCY_OBJECTIVES,
   evaluateObjective,
@@ -157,6 +158,48 @@ function readHistoryFile(filePath: string): unknown[] {
   return [...snapshot, ...journal.filter((e) => !seen.has(key(e)))];
 }
 
+const FILE_FALLBACK_MAX_AGE_SECONDS = parseInt(process.env.FILE_FALLBACK_MAX_AGE_SECONDS || '300', 10);
+const FALLBACK_RETRY_AFTER_SECONDS = 30;
+
+function markDataSource(source: 'db' | 'file'): void {
+  const store = requestContext.getStore();
+  if (store) store.dataSource = source;
+}
+
+function recordDbFallback(operation: string, err: unknown): void {
+  dataSourceFallbacksTotal.inc({ backend: 'db', operation });
+  logger.error('Database read failed, attempting file fallback', {
+    operation,
+    requestId: requestContext.getStore()?.requestId,
+    message: describeCause(err),
+    severity: 'critical',
+    alert: 'data-source-fallback',
+  });
+}
+
+function assertFilesCurrent(operation: string, watermark: number | null): void {
+  const age = watermark === null ? Infinity : nowSeconds() - watermark;
+  if (age <= FILE_FALLBACK_MAX_AGE_SECONDS) return;
+  logger.error('File fallback refused: history files are staler than the freshness watermark', {
+    operation,
+    requestId: requestContext.getStore()?.requestId,
+    watermark,
+    maxAgeSeconds: FILE_FALLBACK_MAX_AGE_SECONDS,
+  });
+  throw new AppError(ErrorCode.SERVICE_UNAVAILABLE, 'Primary data store unavailable and fallback data is stale', {
+    retryAfterSeconds: FALLBACK_RETRY_AFTER_SECONDS,
+  });
+}
+
+function latestTimestamp(entries: { timestamp?: unknown }[]): number | null {
+  let max: number | null = null;
+  for (const e of entries) {
+    const ts = Number(e.timestamp);
+    if (Number.isFinite(ts) && (max === null || ts > max)) max = ts;
+  }
+  return max;
+}
+
 export function setDatabase(database: DatabaseClient | null): void {
   db = database;
 }
@@ -207,6 +250,7 @@ function toAggregateApiPrice(row: Record<string, unknown>): ApiPrice {
  * `readRawSourcePrices`.
  */
 export async function readAssetPrices(): Promise<ApiPrice[]> {
+  let dbFailed = false;
   if (db && db.isInitialized()) {
     try {
       const rows = await db.getAllLatestAggregates();
@@ -239,6 +283,7 @@ export async function readRawSourcePrices(): Promise<ApiPrice[]> {
   if (db && db.isInitialized()) {
     try {
       const prices = await db.getAllLatestPrices();
+      markDataSource('db');
       return prices.map((p: PriceHistory) => ({
         asset: p.asset,
         price: p.price,
@@ -248,12 +293,16 @@ export async function readRawSourcePrices(): Promise<ApiPrice[]> {
         consistency: priceConsistencyMetadata('live-prices', p.timestamp),
       }));
     } catch (err) {
-      console.error('Failed to read from database, falling back to files', err);
+      dbFailed = true;
+      recordDbFallback('readAssetPrices', err);
     }
   }
 
   const dir = DATA_DIR;
-  if (!fs.existsSync(dir)) return [];
+  if (!fs.existsSync(dir)) {
+    if (dbFailed) assertFilesCurrent('readAssetPrices', null);
+    return [];
+  }
 
   const files = fs.readdirSync(dir).filter((f) => f.startsWith('history-') && f.endsWith('.json'));
   const assets = new Map<string, ApiPrice>();
@@ -285,7 +334,10 @@ export async function readRawSourcePrices(): Promise<ApiPrice[]> {
     }
   }
 
-  return Array.from(assets.values());
+  const result = Array.from(assets.values());
+  if (dbFailed) assertFilesCurrent('readAssetPrices', latestTimestamp(result));
+  markDataSource('file');
+  return result;
 }
 
 export const HISTORY_DECIMALS = 18;
@@ -364,7 +416,8 @@ async function loadAscendingRows(
         truncated: rows.length >= cap,
       };
     } catch (err) {
-      console.error('Failed to read from database, falling back to files', err);
+      dbFailed = true;
+      recordDbFallback('readPriceHistory', err);
     }
   }
 
