@@ -8,8 +8,10 @@ export const PAGINATION_DEFAULTS = {
 // ── Cursor helpers (time-series / history) ────────────────────────────────────
 
 export interface CursorPayload {
-  ts: number;   // Unix timestamp (seconds) of the last item in the previous page
-  dir: 'asc';  // only ascending supported for history
+  v: 2;
+  ts: number;
+  n: number;
+  dir: 'asc';
 }
 
 export function encodeCursor(payload: CursorPayload): string {
@@ -20,7 +22,15 @@ export function decodeCursor(cursor: string): CursorPayload | null {
   try {
     const raw = Buffer.from(cursor, 'base64url').toString('utf-8');
     const parsed = JSON.parse(raw);
-    if (typeof parsed.ts === 'number' && parsed.dir === 'asc') return parsed as CursorPayload;
+    if (
+      parsed?.v === 2 &&
+      Number.isInteger(parsed.ts) &&
+      Number.isInteger(parsed.n) &&
+      parsed.n >= 0 &&
+      parsed.dir === 'asc'
+    ) {
+      return parsed as CursorPayload;
+    }
     return null;
   } catch {
     return null;
@@ -41,14 +51,18 @@ export function buildCursorMeta<T extends { timestamp: number }>(
   items: T[],
   limit: number,
   timestampField: keyof T = 'timestamp',
+  previous: CursorPayload | null = null,
 ): CursorPaginationMeta {
   const hasNextPage = items.length > limit;
   const pageItems = hasNextPage ? items.slice(0, limit) : items;
   const lastItem = pageItems[pageItems.length - 1];
-  const nextCursor =
-    hasNextPage && lastItem
-      ? encodeCursor({ ts: lastItem[timestampField] as number, dir: 'asc' })
-      : null;
+  let nextCursor: string | null = null;
+  if (hasNextPage && lastItem) {
+    const ts = lastItem[timestampField] as number;
+    const n = pageItems.filter((item) => item[timestampField] === ts).length;
+    const prior = previous && previous.ts === ts ? previous.n : 0;
+    nextCursor = encodeCursor({ v: 2, ts, n: n + prior, dir: 'asc' });
+  }
 
   return { type: 'cursor', limit, count: pageItems.length, hasNextPage, nextCursor };
 }

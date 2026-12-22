@@ -21,6 +21,7 @@ import {
 const DATA_DIR = process.env.HISTORY_DIR
   ? path.resolve(process.env.HISTORY_DIR)
   : path.resolve(__dirname, '../../data');
+const AGGREGATED_FILE = path.join(DATA_DIR, 'aggregated-prices.json');
 const HISTORY_FILE = (asset: string) => path.join(DATA_DIR, `history-${asset.toLowerCase()}.json`);
 let db: DatabaseClient | null = null;
 
@@ -177,7 +178,64 @@ export function consistencyObjectiveFor(
   };
 }
 
+function toAggregateApiPrice(row: Record<string, unknown>): ApiPrice {
+  const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
+  const timestamp = Number(row.timestamp);
+  const quorum = typeof row.quorum === 'string' ? JSON.parse(row.quorum) : row.quorum;
+  return {
+    asset: String(row.asset),
+    price: String(row.price),
+    decimals: Number(row.decimals),
+    source: 'aggregate',
+    sources: (row.sources ?? []) as ApiPrice['sources'],
+    timestamp,
+    observedAt: num(row.observedAt ?? row.observed_at),
+    computedAt: num(row.computedAt ?? row.computed_at) ?? undefined,
+    confidence: Number(row.confidence),
+    degradationLevel: (row.degradationLevel ?? row.degradation_level) as ApiPrice['degradationLevel'],
+    stale: Boolean(row.stale),
+    quorumMet: (row.quorumMet ?? row.quorum_met ?? undefined) as boolean | undefined,
+    publishable: (row.publishable ?? undefined) as boolean | undefined,
+    ...(quorum ? { quorum } : {}),
+    consistency: priceConsistencyMetadata('live-prices', timestamp),
+  } as ApiPrice;
+}
+
+/**
+ * Issue #1106 — the latest aggregated median per asset, as computed and
+ * persisted by the aggregator. Raw per-source rows are served only by
+ * `readRawSourcePrices`.
+ */
 export async function readAssetPrices(): Promise<ApiPrice[]> {
+  if (db && db.isInitialized()) {
+    try {
+      const rows = await db.getAllLatestAggregates();
+      return rows.map(toAggregateApiPrice);
+    } catch (err) {
+      logger.error('Failed to read aggregated prices from database, falling back to files', {
+        message: describeCause(err),
+      });
+    }
+  }
+
+  if (!fs.existsSync(AGGREGATED_FILE)) return [];
+  try {
+    const raw = fs.readFileSync(AGGREGATED_FILE, 'utf-8').trim();
+    const parsed = JSON.parse(isEncrypted(raw) ? decrypt(raw) : raw) as Record<string, Record<string, unknown>>;
+    return Object.values(parsed).map(toAggregateApiPrice);
+  } catch (err) {
+    logger.error('Unreadable aggregated price snapshot', {
+      reason: classifyFailure(err),
+      message: describeCause(err),
+      alert: 'history-file-integrity',
+    });
+    historyFileReadFailuresTotal.inc({ asset: 'aggregated', reason: classifyFailure(err) });
+    return [];
+  }
+}
+
+/** Raw per-source observations: the newest single source row per asset. */
+export async function readRawSourcePrices(): Promise<ApiPrice[]> {
   if (db && db.isInitialized()) {
     try {
       const prices = await db.getAllLatestPrices();
@@ -230,102 +288,178 @@ export async function readAssetPrices(): Promise<ApiPrice[]> {
   return Array.from(assets.values());
 }
 
-export async function readPriceHistory(
-  asset: string,
-  from?: number,
-  to?: number,
-  limit = 100,
-): Promise<HistoricalPriceEntry[]> {
-  if (from !== undefined && to !== undefined && from > to) return [];
+export const HISTORY_DECIMALS = 18;
+export const AGGREGATE_SOURCE = 'aggregate';
+const MAX_ROWS_PER_ROUND = 16;
 
+function scaleTo(price: string, decimals: number, target: number): bigint {
+  const value = BigInt(price);
+  if (decimals === target) return value;
+  if (decimals < target) return value * 10n ** BigInt(target - decimals);
+  return value / 10n ** BigInt(decimals - target);
+}
+
+export function aggregateRounds(rows: HistoricalPriceEntry[]): HistoricalPriceEntry[] {
+  const rounds = new Map<number, bigint[]>();
+  for (const row of rows) {
+    let scaled: bigint;
+    try {
+      scaled = scaleTo(String(row.price), Number(row.decimals), HISTORY_DECIMALS);
+    } catch {
+      continue;
+    }
+    const bucket = rounds.get(row.timestamp);
+    if (bucket) bucket.push(scaled);
+    else rounds.set(row.timestamp, [scaled]);
+  }
+  return [...rounds.entries()]
+    .sort(([a], [b]) => a - b)
+    .map(([timestamp, values]) => {
+      values.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+      const mid = Math.floor(values.length / 2);
+      const median = values.length % 2 === 1 ? values[mid] : (values[mid - 1] + values[mid]) / 2n;
+      return {
+        price: median.toString(),
+        decimals: HISTORY_DECIMALS,
+        source: AGGREGATE_SOURCE,
+        timestamp,
+      };
+    });
+}
+
+function normalizeRow(row: HistoricalPriceEntry): HistoricalPriceEntry {
+  if (row.source === AGGREGATE_SOURCE) {
+    return { price: String(row.price), decimals: row.decimals, source: row.source, timestamp: row.timestamp };
+  }
+  return {
+    price: scaleTo(String(row.price), Number(row.decimals), HISTORY_DECIMALS).toString(),
+    decimals: HISTORY_DECIMALS,
+    source: row.source,
+    timestamp: row.timestamp,
+  };
+}
+
+interface RowWindow {
+  rows: HistoricalPriceEntry[];
+  truncated: boolean;
+}
+
+async function loadAscendingRows(
+  asset: string,
+  from: number | undefined,
+  to: number | undefined,
+  cap: number,
+  source?: string,
+): Promise<RowWindow> {
   if (db && db.isInitialized()) {
     try {
-      const history = await db.getHistoricalPrices(asset, from, to, limit);
-      return withHistoryConsistency(history.map((h: PriceHistory) => ({
-        price: h.price,
-        decimals: h.decimals,
-        source: h.source,
-        timestamp: h.timestamp,
-      })));
+      const rows = await db.getHistoryAscending(asset, from, to, cap, source);
+      return {
+        rows: rows.map((h: PriceHistory) => ({
+          price: h.price,
+          decimals: h.decimals,
+          source: h.source,
+          timestamp: h.timestamp,
+        })),
+        truncated: rows.length >= cap,
+      };
     } catch (err) {
       console.error('Failed to read from database, falling back to files', err);
     }
   }
 
   const filePath = path.join(DATA_DIR, `history-${asset.toLowerCase()}.json`);
-  if (!fs.existsSync(filePath)) return [];
+  if (!fs.existsSync(filePath)) return { rows: [], truncated: false };
 
   try {
-    let history = readHistoryFile(filePath) as HistoricalPriceEntry[];
-    if (from) history = history.filter((h) => h.timestamp >= from);
-    if (to) history = history.filter((h) => h.timestamp <= to);
-    return withHistoryConsistency(history.slice(-limit));
+    const all = (readHistoryFile(filePath) as HistoricalPriceEntry[])
+      .map((row, seq) => ({ row, seq }))
+      .filter(({ row }) =>
+        (from === undefined || row.timestamp >= from) &&
+        (to === undefined || row.timestamp <= to) &&
+        (source === undefined || row.source === source))
+      .sort((a, b) =>
+        a.row.timestamp - b.row.timestamp ||
+        (a.row.source < b.row.source ? -1 : a.row.source > b.row.source ? 1 : 0) ||
+        a.seq - b.seq)
+      .map(({ row }) => row);
+    return { rows: all.slice(0, cap), truncated: all.length > cap };
   } catch (err) {
     throw toHistoryReadError(filePath, asset, err);
   }
 }
 
-/**
- * Attach the `history` data-product objective to a batch of history entries.
- * The objective is evaluated against the freshest entry in the batch so a
- * consumer can tell whether the returned window satisfies the freshness bound.
- */
-function withHistoryConsistency(entries: HistoricalPriceEntry[]): HistoricalPriceEntry[] {
+function dropCompleteRounds(rows: HistoricalPriceEntry[], truncated: boolean): HistoricalPriceEntry[] {
+  if (!truncated || rows.length === 0) return rows;
+  const lastTs = rows[rows.length - 1].timestamp;
+  const kept = rows.filter((r) => r.timestamp !== lastTs);
+  return kept.length > 0 ? kept : rows;
+}
+
+export async function readPriceHistory(
+  asset: string,
+  from?: number,
+  to?: number,
+  limit = 100,
+  source?: string,
+): Promise<HistoricalPriceEntry[]> {
+  if (from !== undefined && to !== undefined && from > to) return [];
+  const window = await loadAscendingRows(asset, from || undefined, to || undefined, Number.MAX_SAFE_INTEGER, source);
+  const series = source ? window.rows.map(normalizeRow) : aggregateRounds(window.rows);
+  return withHistoryConsistency(series.slice(-limit));
+}
+
+export function historyConsistency(entries: HistoricalPriceEntry[]): ConsistencyMetadata {
   const latest = entries.reduce<number | null>(
     (acc, entry) => (acc === null || entry.timestamp > acc ? entry.timestamp : acc),
     null,
   );
-  const consistency = priceConsistencyMetadata('history', latest);
+  return priceConsistencyMetadata('history', latest);
+}
+
+function withHistoryConsistency(entries: HistoricalPriceEntry[]): HistoricalPriceEntry[] {
+  const consistency = historyConsistency(entries);
   return entries.map((entry) => ({ ...entry, consistency }));
 }
 
 /**
- * Cursor-based history fetch. The cursor encodes the timestamp of the last
- * returned record; the next page starts strictly after that timestamp.
- * Results are sorted ascending by timestamp.
+ * Cursor-based history fetch, ascending by (timestamp, source, id/seq) on both
+ * backends. The cursor carries the last timestamp and how many entries at that
+ * timestamp were already returned, so ties at a page boundary are never skipped.
+ * Returns up to limit + 1 entries so callers can detect a next page.
  */
 export async function readPriceHistoryCursor(
   asset: string,
   cursor: string | undefined,
   limit: number,
   to?: number,
+  source?: string,
 ): Promise<HistoricalPriceEntry[]> {
-  if (cursor) {
-    const decoded = decodeCursor(cursor);
-    if (decoded && to !== undefined && decoded.ts > to) return [];
+  const after = cursor ? decodeCursor(cursor) : null;
+  if (cursor && !after) {
+    throw new AppError(ErrorCode.VALIDATION_ERROR, 'Invalid or expired history cursor; restart pagination without a cursor');
   }
+  if (after && to !== undefined && after.ts > to) return [];
 
-  let afterTs: number | undefined;
-  if (cursor) {
-    const decoded = decodeCursor(cursor);
-    afterTs = decoded?.ts;
+  const want = limit + 1;
+  const skip = after?.n ?? 0;
+  let series: HistoricalPriceEntry[];
+  if (source) {
+    const window = await loadAscendingRows(asset, after?.ts, to, skip + want, source);
+    series = window.rows.map(normalizeRow);
+  } else {
+    const window = await loadAscendingRows(asset, after?.ts, to, (skip + want + 1) * MAX_ROWS_PER_ROUND);
+    series = aggregateRounds(dropCompleteRounds(window.rows, window.truncated));
   }
-
-  if (db && db.isInitialized()) {
-    try {
-      const from = afterTs !== undefined ? afterTs + 1 : undefined;
-      const history = await db.getHistoricalPrices(asset, from, to, limit);
-      return withHistoryConsistency(history.map((h: PriceHistory) => ({
-        price: h.price,
-        decimals: h.decimals,
-        source: h.source,
-        timestamp: h.timestamp,
-      })));
-    } catch (err) {
-      console.error('Failed to read from database for cursor query, falling back to files', err);
-    }
+  if (after) {
+    let dropped = 0;
+    series = series.filter((e) => {
+      if (e.timestamp === after.ts && dropped < after.n) {
+        dropped++;
+        return false;
+      }
+      return true;
+    });
   }
-
-  const filePath = path.join(DATA_DIR, `history-${asset.toLowerCase()}.json`);
-  if (!fs.existsSync(filePath)) return [];
-
-  try {
-    let history = readHistoryFile(filePath) as HistoricalPriceEntry[];
-    history.sort((a, b) => a.timestamp - b.timestamp);
-    if (afterTs !== undefined) history = history.filter((h) => h.timestamp > afterTs!);
-    if (to !== undefined) history = history.filter((h) => h.timestamp <= to);
-    return withHistoryConsistency(history.slice(0, limit + 1));
-  } catch (err) {
-    throw toHistoryReadError(filePath, asset, err);
-  }
+  return withHistoryConsistency(series.slice(0, want));
 }

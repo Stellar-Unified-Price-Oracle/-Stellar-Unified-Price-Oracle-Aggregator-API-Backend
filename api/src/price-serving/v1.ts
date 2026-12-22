@@ -5,27 +5,8 @@ import {
   OffsetQuerySchema,
   formatValidationResponse,
 } from './validation';
-import { readAssetPrices, readPriceHistory, readPriceHistoryCursor } from './price-store';
-import { buildCursorMeta, applyOffsetPagination, applyKeysetPagination } from './pagination';
-import { getSourceStates } from './source-state';
-
-function paginateCollection<T>(
-  req: Request,
-  res: Response,
-  items: T[],
-  keyOf: (item: T) => string,
-  page: number,
-  limit: number,
-) {
-  const sorted = [...items].sort((a, b) => keyOf(a).localeCompare(keyOf(b)));
-  if (req.query.page !== undefined && req.query.cursor === undefined) {
-    res.setHeader('Deprecation', 'true');
-    res.setHeader('Link', '<?cursor=>; rel="successor-version"');
-    return applyOffsetPagination(sorted, page, limit);
-  }
-  const cursor = typeof req.query.cursor === 'string' && req.query.cursor ? req.query.cursor : undefined;
-  return applyKeysetPagination(sorted, keyOf, limit, cursor);
-}
+import { readAssetPrices, readPriceHistory, readPriceHistoryCursor, historyConsistency, AGGREGATE_SOURCE, HISTORY_DECIMALS } from './price-store';
+import { buildCursorMeta, applyOffsetPagination, decodeCursor } from './pagination';
 import type { ApiPrice } from '@stellar-oracle/types';
 import { HybridCache } from './cache';
 import { cacheHitTotal, cacheMissTotal, lastPriceTimestamp, priceQueriesTotal } from '../observability/metrics';
@@ -254,8 +235,16 @@ router.get('/history/:asset', async (req: Request, res: Response) => {
     return res.status(400).json(formatValidationResponse(cursorParams.error));
   }
 
-  const { asset, cursor, limit, to } = cursorParams.data;
+  const { asset, cursor, limit, to, source } = cursorParams.data;
   const upperAsset = asset.toUpperCase();
+  const previous = cursor ? decodeCursor(cursor) : null;
+  if (cursor && !previous) {
+    return res.status(400).json(fail({
+      code: 'INVALID_CURSOR',
+      status: 400,
+      detail: 'Cursor is invalid or from an older format; restart pagination without a cursor',
+    }));
+  }
 
   // Publish PriceHistoryRequestedEvent
   eventBus.publish({
@@ -267,7 +256,7 @@ router.get('/history/:asset', async (req: Request, res: Response) => {
     timestamp: Date.now(),
   });
 
-  const cacheKey = `history:${upperAsset}:c${cursor || ''}:l${limit}:t${to || 0}`;
+  const cacheKey = `history:v2:${upperAsset}:s${source || ''}:c${cursor || ''}:l${limit}:t${to || 0}`;
   const cached = await pricesCache.get(cacheKey);
   if (cached) {
     cacheHitTotal.inc();
@@ -277,17 +266,20 @@ router.get('/history/:asset', async (req: Request, res: Response) => {
 
   let history: Awaited<ReturnType<typeof readPriceHistoryCursor>>;
   try {
-    history = await readPriceHistoryCursor(upperAsset, cursor, limit, to);
+    history = await readPriceHistoryCursor(upperAsset, cursor, limit, to, source);
   } catch (err) {
     return sendError(res, err, { path: req.path, method: req.method, requestId: req.requestId });
   }
   const page = history.length > limit ? history.slice(0, limit) : history;
-  const pagination = buildCursorMeta(history, limit, 'timestamp');
+  const pagination = buildCursorMeta(history, limit, 'timestamp', previous);
 
   const response = {
     asset: upperAsset,
     to: to || null,
-    consistency: evaluateConsistency('history', page.length > 0 ? page[0].timestamp : undefined),
+    series: source ? 'source' : AGGREGATE_SOURCE,
+    source: source ?? null,
+    decimals: HISTORY_DECIMALS,
+    consistency: historyConsistency(page),
     prices: page,
     pagination,
   };
@@ -335,7 +327,9 @@ router.get('/history/:asset/legacy', async (req: Request, res: Response) => {
     from: from || null,
     to: to || null,
     count: history.length,
-    consistency: evaluateConsistency('history', history.length > 0 ? history[0].timestamp : undefined),
+    series: AGGREGATE_SOURCE,
+    decimals: HISTORY_DECIMALS,
+    consistency: historyConsistency(history),
     prices: history,
   };
 

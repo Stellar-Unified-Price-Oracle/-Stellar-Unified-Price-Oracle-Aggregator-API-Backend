@@ -216,6 +216,10 @@ export class SubmissionRetryQueue {
     return size;
   }
 
+  discardAll(reason: string): number {
+    return this.clear(true, reason);
+  }
+
   private listeners: {
     retry: Array<(data: RetryScheduledEvent) => void>;
     failure: Array<(data: RetryFailedEvent) => void>;
