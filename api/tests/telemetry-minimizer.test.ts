@@ -21,16 +21,26 @@ describe('telemetry minimizer', () => {
     expect(p.retentionDays).toBe(DEFAULT_RETENTION_DAYS);
   });
 
-  it('truncates IPv4, mapped IPv4 and IPv6', () => {
-    expect(truncateIp('203.0.113.77')).toBe('203.0.113.0');
-    expect(truncateIp('::ffff:203.0.113.77')).toBe('203.0.113.0');
-    expect(truncateIp('2001:db8:abcd:12::1')).toBe('2001:db8:abcd::');
+  it.each([
+    ['IPv4', '203.0.113.77', '203.0.113.0'],
+    ['IPv4-mapped IPv6', '::ffff:203.0.113.77', '203.0.113.0'],
+    ['hexadecimal IPv4-mapped IPv6', '::ffff:cb00:714d', '203.0.113.0'],
+    ['compressed IPv6 with an early zero run', '2001::5:abcd:1234', '2001:0:0::'],
+    ['compressed IPv6 loopback', '::1', '0:0:0::'],
+    ['fully expanded IPv6', '2001:0db8:abcd:0001:0002:0003:0004:0005', '2001:db8:abcd::'],
+    ['compressed IPv6', '2001:db8:abcd:12::1', '2001:db8:abcd::'],
+    ['zone identifier', 'fe80::1%eth0', 'fe80:0:0::'],
+    ['bracketed IPv6', '[2001:db8:abcd:1234::1]', '2001:db8:abcd::'],
+  ])('minimizes %s to the correct network prefix', (_label, input, expected) => {
+    expect(truncateIp(input)).toBe(expected);
   });
 
-  it('handles missing and malformed IPs', () => {
-    expect(truncateIp(undefined)).toBe('unknown');
-    expect(truncateIp('not-an-ip')).toBe('unknown');
-  });
+  it.each([undefined, 'not-an-ip', '2001:::1', '[2001:db8::1'])(
+    'returns unknown for invalid input %s',
+    (input) => {
+      expect(truncateIp(input)).toBe('unknown');
+    },
+  );
 
   it('drop mode emits nothing; full mode is explicit opt-in', () => {
     expect(minimizeIp('1.2.3.4', { ...loadTelemetryPolicy({} as NodeJS.ProcessEnv), ip: 'drop' })).toBeUndefined();
