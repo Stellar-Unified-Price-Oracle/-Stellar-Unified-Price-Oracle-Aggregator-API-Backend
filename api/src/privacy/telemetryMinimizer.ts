@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { isIP } from 'net';
 
 /**
  * Minimization rules for consumer-identifying telemetry (issue #754).
@@ -43,17 +44,55 @@ export function loadTelemetryPolicy(env: NodeJS.ProcessEnv = process.env): Telem
 /** Zeroes the host part: IPv4 -> /24, IPv6 -> /48. Unparseable values become 'unknown'. */
 export function truncateIp(ip: string | undefined): string {
   if (!ip) return 'unknown';
-  const v4 = ip.replace(/^::ffff:/i, '');
-  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(v4)) {
-    const p = v4.split('.');
-    return `${p[0]}.${p[1]}.${p[2]}.0`;
+  // Accept URI-style brackets and IPv6 zone identifiers, but never include either in output.
+  let address = ip.trim();
+  if (address.startsWith('[') && address.endsWith(']')) {
+    address = address.slice(1, -1);
   }
-  if (ip.includes(':')) {
-    const groups = ip.split(':');
-    if (groups.length < 3) return 'unknown';
-    return `${groups.slice(0, 3).map((g) => g || '0').join(':')}::`;
+  address = address.split('%', 1)[0];
+
+  if (isIP(address) === 4) {
+    const octets = address.split('.');
+    return `${octets[0]}.${octets[1]}.${octets[2]}.0`;
   }
-  return 'unknown';
+  if (isIP(address) !== 6) return 'unknown';
+
+  // Convert an optional dotted-quad tail into the final two 16-bit groups.
+  const groups = address.split(':');
+  const last = groups[groups.length - 1];
+  if (last.includes('.')) {
+    if (isIP(last) !== 4) return 'unknown';
+    const octets = last.split('.').map(Number);
+    groups.splice(
+      groups.length - 1,
+      1,
+      ((octets[0] << 8) | octets[1]).toString(16),
+      ((octets[2] << 8) | octets[3]).toString(16),
+    );
+  }
+
+  const compressionIndex = groups.indexOf('');
+  let expanded: string[];
+  if (compressionIndex >= 0) {
+    // A valid IPv6 address has at most one "::"; net.isIP has already validated it.
+    const left = groups.slice(0, compressionIndex);
+    const right = groups.slice(compressionIndex + 1).filter(Boolean);
+    expanded = [...left, ...Array(8 - left.length - right.length).fill('0'), ...right];
+  } else {
+    expanded = groups;
+  }
+  if (expanded.length !== 8) return 'unknown';
+
+  const normalized = expanded.map((group) => Number.parseInt(group, 16).toString(16));
+
+  // IPv4-mapped IPv6 uses the IPv4 /24 minimization rule, including hexadecimal tails.
+  if (normalized.slice(0, 5).every((group) => group === '0') && normalized[5] === 'ffff') {
+    const high = Number.parseInt(normalized[6], 16);
+    const low = Number.parseInt(normalized[7], 16);
+    return `${high >> 8.${high & 0xff.${low >> 8.${low & 0xff.0"}`;
+  }
+
+  return `${normalized.slice(0, 3).join(':')}::`;
 }
 
 export function minimizeIp(ip: string | undefined, policy: TelemetryPolicy = loadTelemetryPolicy()): string | undefined {
