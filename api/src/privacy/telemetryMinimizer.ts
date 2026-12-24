@@ -49,7 +49,12 @@ export function truncateIp(ip: string | undefined): string {
   if (address.startsWith('[') && address.endsWith(']')) {
     address = address.slice(1, -1);
   }
-  address = address.split('%', 1)[0];
+  if (address.includes('%')) {
+    const zoneSeparator = address.indexOf('%');
+    const zone = address.slice(zoneSeparator + 1);
+    if (!address.includes(':') || !zone || zone.includes('%')) return 'unknown';
+    address = address.slice(0, zoneSeparator);
+  }
 
   if (isIP(address) === 4) {
     const octets = address.split('.');
