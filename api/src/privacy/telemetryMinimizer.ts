@@ -89,7 +89,7 @@ export function truncateIp(ip: string | undefined): string {
   if (normalized.slice(0, 5).every((group) => group === '0') && normalized[5] === 'ffff') {
     const high = Number.parseInt(normalized[6], 16);
     const low = Number.parseInt(normalized[7], 16);
-    return `${high >> 8}.${high & 0xff}.${low >> 8}.${low & 0xff}.0`;
+    return `${high >> 8}.${high & 0xff}.${low >> 8}.0`;
   }
 
   return `${normalized.slice(0, 3).join(':')}::`;
