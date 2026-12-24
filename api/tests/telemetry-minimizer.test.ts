@@ -35,7 +35,7 @@ describe('telemetry minimizer', () => {
     expect(truncateIp(input)).toBe(expected);
   });
 
-  it.each([undefined, 'not-an-ip', '2001:::1', '[2001:db8::1'])(
+  it.each([undefined, 'not-an-ip', '2001:::1', '[2001:db8::1', '203.0.113.77%eth0', 'fe80::1%', 'fe80::1%eth0%extra'])(
     'returns unknown for invalid input %s',
     (input) => {
       expect(truncateIp(input)).toBe('unknown');
