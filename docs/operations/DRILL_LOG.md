@@ -28,6 +28,7 @@ record the values that matter to recovery objectives.
 | 2026-11-30 | Load tests (`load-tests.yml`) | failure | not measured | n/a | [run 46402682154](https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/actions/runs/46402682154) / #1013, API does not compile on `main`, reliability action required (rule 3) |
 | 2026-12-26 | Rollback (`rollback.yml`) | pass | 0m 0s simulated TTR | n/a | [run 51927352164](https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/actions/runs/51927352164) |
 | 2027-01-01 | Secret rotation (`secret-rotation-drill.yml`) | pass | see run | n/a | [run 53170768593](https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/actions/runs/53170768593) |
+| 2027-01-02 | Rollback (`rollback.yml`) | pass | 0m 0s simulated TTR | n/a | [run 53280708799](https://github.com/Stellar-Unified-Price-Oracle/-Stellar-Unified-Price-Oracle-Aggregator-API-Backend/actions/runs/53280708799) |
 
 ### 2026-10-25 backup/restore failure (#861)
 
